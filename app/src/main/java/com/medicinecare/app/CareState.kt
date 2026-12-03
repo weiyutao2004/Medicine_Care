@@ -1,5 +1,9 @@
+@file:UseContextualSerialization(BigDecimal::class, LocalDate::class, LocalDateTime::class, LocalTime::class, DayOfWeek::class)
+
 package com.medicinecare.app
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.UseContextualSerialization
 import java.math.BigDecimal
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -9,9 +13,14 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 internal val hourMinute: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+internal val dateLabel: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日")
+internal fun LocalDateTime.readable(): String =
+    "${toLocalDate().format(dateLabel)} ${toLocalTime().format(hourMinute)}"
+
 internal fun id(): String = UUID.randomUUID().toString()
 internal fun BigDecimal.label(): String = stripTrailingZeros().toPlainString()
 
+@Serializable
 internal data class Plan(
     val version: String = id(),
     val dose: BigDecimal,
@@ -25,6 +34,7 @@ internal data class Plan(
         !paused && date >= start && (end == null || date <= end) && date.dayOfWeek in days
 }
 
+@Serializable
 internal data class Medicine(
     val id: String = id(),
     val name: String,
@@ -32,8 +42,19 @@ internal data class Medicine(
     val stock: BigDecimal? = null,
     val threshold: BigDecimal? = null,
     val plan: Plan? = null,
-)
+    val packaging: Packaging = Packaging(),
+    val sealed: SealedStock = SealedStock(),
+) {
+    val loose: BigDecimal? get() = stock?.minus(packaging.total(sealed))
+    fun stockLabel(): String = stock?.let {
+        if (packaging.unitsPerBlister == null) "${it.label()} $unit"
+        else "${countedStock().label(unit)}（合计 ${it.label()} $unit）"
+    } ?: "库存待登记"
 
+    fun countedStock() = StockCount(sealed, loose ?: BigDecimal.ZERO)
+}
+
+@Serializable
 internal data class DoseTask(
     val id: String,
     val medicineId: String,
@@ -41,10 +62,12 @@ internal data class DoseTask(
     val amount: BigDecimal,
 )
 
+@Serializable
 internal enum class DoseStatus(val label: String) {
     TAKEN("已服用"), SKIPPED("已跳过"), SNOOZED("已延后")
 }
 
+@Serializable
 internal data class DoseRecord(
     val task: DoseTask,
     val status: DoseStatus,
@@ -55,16 +78,20 @@ internal data class DoseRecord(
     val manual: Boolean = false,
 )
 
+@Serializable
 internal data class StockChange(
     val medicineId: String,
     val delta: BigDecimal,
     val reason: String,
     val time: LocalDateTime,
     val balance: BigDecimal,
+    val packages: StockCount? = null,
 )
 
+@Serializable
 internal enum class AttachmentKind(val label: String) { PHOTO("图片"), AUDIO("录音") }
 
+@Serializable
 internal data class Attachment(
     val id: String = id(),
     val name: String,
@@ -72,6 +99,7 @@ internal data class Attachment(
     val path: String? = null,
 )
 
+@Serializable
 internal data class Visit(
     val id: String = id(),
     val date: LocalDate,
@@ -82,8 +110,10 @@ internal data class Visit(
     val attachments: List<Attachment> = emptyList(),
 )
 
-internal data class PickupLine(val medicineId: String, val amount: BigDecimal)
+@Serializable
+internal data class PickupLine(val medicineId: String, val amount: BigDecimal, val packages: StockCount? = null)
 
+@Serializable
 internal data class Pickup(
     val id: String = id(),
     val date: LocalDate,
@@ -91,9 +121,12 @@ internal data class Pickup(
     val lines: List<PickupLine>,
 )
 
+@Serializable
 internal enum class EventKind(val label: String) { VISIT("复诊"), PICKUP("配药 / 取药") }
+@Serializable
 internal enum class EventStatus(val label: String) { PLANNED("待办理"), COMPLETED("已登记"), CANCELLED("已取消") }
 
+@Serializable
 internal data class CareEvent(
     val id: String = id(),
     val kind: EventKind,
@@ -106,6 +139,7 @@ internal data class CareEvent(
     val finished: Boolean get() = status != EventStatus.PLANNED
 }
 
+@Serializable
 internal data class CareState(
     val medicines: List<Medicine> = emptyList(),
     val doses: Map<String, DoseRecord> = emptyMap(),
@@ -114,6 +148,8 @@ internal data class CareState(
     val pickups: List<Pickup> = emptyList(),
     val events: List<CareEvent> = emptyList(),
     val snoozeMinutes: Int = 10,
+    val remindersEnabled: Boolean = true,
+    val deviceLockEnabled: Boolean = false,
 ) {
     val lowStock: List<Medicine> get() = medicines.filter {
         it.stock != null && it.threshold != null && it.stock <= it.threshold
@@ -176,7 +212,8 @@ internal data class CareState(
         if (previous?.status == DoseStatus.TAKEN && !edit) return this
         val stock = medicine(task.medicineId).stock
         val previouslyDeducted = previous?.stockApplied ?: BigDecimal.ZERO
-        val applied = if (stock == null) BigDecimal.ZERO else amount
+        val tracked = stock != null && (previous?.status != DoseStatus.TAKEN || previouslyDeducted.signum() > 0)
+        val applied = if (tracked) amount else BigDecimal.ZERO
         val delta = previouslyDeducted - applied
         val state = if (delta.signum() == 0) this else
             changeStock(task.medicineId, delta, if (previouslyDeducted.signum() == 0) "服药扣减" else "修改服药用量", now)
@@ -209,17 +246,23 @@ internal data class CareState(
         return state.copy(doses = state.doses - taskId)
     }
 
-    fun countStock(medicineId: String, amount: BigDecimal, now: LocalDateTime): CareState {
-        require(amount >= BigDecimal.ZERO)
-        val old = medicine(medicineId).stock ?: BigDecimal.ZERO
-        return changeStock(medicineId, amount - old, "盘点", now)
+    fun countStock(medicineId: String, amount: BigDecimal, now: LocalDateTime): CareState =
+        countStock(medicineId, StockCount(loose = amount), now)
+
+    fun countStock(medicineId: String, count: StockCount, now: LocalDateTime): CareState {
+        val medicine = medicine(medicineId)
+        val balance = count.total(medicine.packaging)
+        return changeStock(medicineId, balance - (medicine.stock ?: BigDecimal.ZERO), "盘点", now, count.sealed)
     }
 
     fun receive(pickup: Pickup, now: LocalDateTime): CareState {
         if (pickups.any { it.id == pickup.id }) return this
         require(pickup.lines.isNotEmpty() && pickup.lines.all { it.amount > BigDecimal.ZERO })
         val state = pickup.lines.fold(this) { state, line ->
-            state.changeStock(line.medicineId, line.amount, "配药入库", now)
+            val medicine = state.medicine(line.medicineId)
+            val received = line.packages ?: StockCount(loose = line.amount)
+            require(received.total(medicine.packaging).compareTo(line.amount) == 0)
+            state.changeStock(line.medicineId, line.amount, "配药入库", now, medicine.sealed + received.sealed)
         }
         return state.copy(pickups = state.pickups + pickup)
     }
@@ -232,13 +275,17 @@ internal data class CareState(
         delta: BigDecimal,
         reason: String,
         time: LocalDateTime,
+        sealedStock: SealedStock? = null,
     ): CareState {
         val medicine = medicine(medicineId)
         val balance = (medicine.stock ?: BigDecimal.ZERO) + delta
         require(balance.signum() >= 0) { "库存不足，请先盘点或登记入库。" }
+        val sealed = sealedStock ?: medicine.packaging.keepSealed(medicine.sealed, balance)
+        val updated = medicine.copy(stock = balance, sealed = sealed)
         return copy(
-            medicines = medicines.replaceOrAppend(medicine.copy(stock = balance)) { it.id },
-            stockChanges = stockChanges + StockChange(medicineId, delta, reason, time, balance),
+            medicines = medicines.replaceOrAppend(updated) { it.id },
+            stockChanges = stockChanges + StockChange(medicineId, delta, reason, time, balance,
+                updated.countedStock().takeIf { medicine.packaging.unitsPerBlister != null }),
         )
     }
 }
@@ -252,6 +299,7 @@ internal fun exampleState(now: LocalDateTime): CareState {
         name = "演示药品 A",
         unit = "片",
         threshold = BigDecimal("5"),
+        packaging = Packaging(unitsPerBlister = 6, blistersPerBox = 2),
         plan = Plan(dose = BigDecimal.ONE, times = listOf(LocalTime.of(8, 0), LocalTime.of(20, 0)), start = day),
     )
     val occasional = Medicine(name = "演示药品 B", unit = "粒", threshold = BigDecimal("5"))
@@ -273,6 +321,6 @@ internal fun exampleState(now: LocalDateTime): CareState {
             CareEvent(kind = EventKind.PICKUP, title = "社区医院取药", at = day.plusDays(2).atTime(10, 0)),
             CareEvent(kind = EventKind.VISIT, title = "全科门诊复诊", at = day.plusDays(8).atTime(9, 0), leadDays = 1),
         ),
-    ).countStock(daily.id, BigDecimal("18"), now)
+    ).countStock(daily.id, StockCount(SealedStock(1, 1), BigDecimal.ZERO), now)
         .countStock(occasional.id, BigDecimal("4"), now)
 }

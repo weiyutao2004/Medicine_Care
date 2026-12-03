@@ -2,15 +2,22 @@
 
 package com.medicinecare.app
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -43,8 +50,11 @@ internal fun VisitDetail(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var message by rememberSaveable { mutableStateOf<String?>(null) }
-    var recording by rememberSaveable { mutableStateOf(false) }
-    var busy by rememberSaveable { mutableStateOf(false) }
+    val recorder = remember { VisitRecorder(context.applicationContext) }
+    var startedAt by remember { mutableLongStateOf(0L) }
+    var elapsed by remember { mutableIntStateOf(0) }
+    val recording = startedAt > 0
+    var busy by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf<Attachment?>(null) }
     var removal by remember { mutableStateOf<Attachment?>(null) }
 
@@ -52,6 +62,47 @@ internal fun VisitDetail(
         update { state ->
             val current = state.visits.first { it.id == visit.id }
             state.saveVisit(current.copy(attachments = change(current.attachments)))
+        }
+    }
+
+    fun stopRecording() {
+        if (startedAt == 0L) return
+        startedAt = 0
+        val attachment = recorder.stop()
+        if (attachment == null) message = "录音过短或未能保存。"
+        else editAttachments { it + attachment }
+    }
+
+    fun startRecording() {
+        try {
+            recorder.start(::stopRecording)
+            elapsed = 0
+            startedAt = SystemClock.elapsedRealtime()
+            message = null
+        } catch (_: Exception) {
+            message = "无法开启录音，请检查麦克风权限和设备状态。"
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) startRecording() else message = "需要麦克风权限才能录制，可在系统应用设置中开启。"
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val stopLatest by rememberUpdatedState<() -> Unit> { stopRecording() }
+    DisposableEffect(lifecycle, recorder) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) stopLatest()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            stopLatest()
+        }
+    }
+    LaunchedEffect(startedAt) {
+        while (startedAt > 0) {
+            elapsed = ((SystemClock.elapsedRealtime() - startedAt) / 1000).toInt()
+            delay(500)
         }
     }
 
@@ -85,26 +136,27 @@ internal fun VisitDetail(
         if (visit.notes.isNotBlank()) Panel { Title("就诊要点"); Body(visit.notes) }
         if (visit.advice.isNotBlank()) Panel { Title("医嘱"); Body(visit.advice) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = { show(Sheet.VisitForm(visit)) }) { Text("编辑就诊") }
+            TextButton(onClick = { show(Sheet.VisitForm(visit)) }, enabled = !busy && !recording) { Text("编辑就诊") }
             TextButton(onClick = {
                 show(Sheet.EventForm(EventKind.VISIT, suggestedTitle = "${visit.hospital}复诊"))
-            }) { Text("安排复诊") }
+            }, enabled = !busy && !recording) { Text("安排复诊") }
         }
 
         Section("图片与录音")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(onClick = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                enabled = !busy) { Text("添加图片") }
-            OutlinedButton(onClick = { audio.launch(arrayOf("audio/*")) }, enabled = !busy) { Text("导入录音") }
+                enabled = !busy && !recording) { Text("添加图片") }
+            OutlinedButton(onClick = { audio.launch(arrayOf("audio/*")) }, enabled = !busy && !recording) { Text("导入录音") }
             TextButton(onClick = {
-                if (recording) {
-                    editAttachments { it + Attachment(name = "模拟录音 ${it.count { file -> file.kind == AttachmentKind.AUDIO } + 1}",
-                        kind = AttachmentKind.AUDIO) }
+                when {
+                    recording -> stopRecording()
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
+                        startRecording()
+                    else -> permission.launch(Manifest.permission.RECORD_AUDIO)
                 }
-                recording = !recording
-            }) { Text(if (recording) "停止演示录音" else "开始演示录音") }
+            }, enabled = !busy) { Text(if (recording) "停止并保存录音" else "开始录音") }
         }
-        if (recording) Body("正在演示录音界面，结束后会附上一段示例音频。")
+        if (recording) Body("录音中 · ${audioTime(elapsed * 1000)}")
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (visit.attachments.isEmpty()) Body("暂无附件")
@@ -113,7 +165,7 @@ internal fun VisitDetail(
                 Title(attachment.name)
                 Body(if (attachment.path == null) "示例${attachment.kind.label}" else attachment.kind.label)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    TextButton(onClick = { show(Sheet.AttachmentPreview(attachment, visit.id)) }, enabled = !busy) {
+                    TextButton(onClick = { show(Sheet.AttachmentPreview(attachment, visit.id)) }, enabled = !busy && !recording) {
                         Text(if (attachment.kind == AttachmentKind.PHOTO) "预览图片" else "播放录音")
                     }
                     TextButton(onClick = { rename = attachment }) { Text("重命名") }
@@ -141,7 +193,6 @@ internal fun VisitDetail(
             confirmButton = {
                 TextButton(onClick = {
                     editAttachments { list -> list.filterNot { it.id == attachment.id } }
-                    attachment.path?.let { File(it).delete() }
                     removal = null
                 }) { Text("移除") }
             }, dismissButton = { TextButton(onClick = { removal = null }) { Text("取消") } })
@@ -153,25 +204,14 @@ private fun copyAttachment(context: Context, uri: Uri, kind: AttachmentKind): At
     val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
         if (it.moveToFirst()) it.getString(0) else null
     }
-    val directory = File(context.cacheDir, "prototype-attachments")
-    if (!directory.exists() && !directory.mkdirs()) throw IOException("Unable to create attachment cache")
-    val temporary = File.createTempFile("attachment-", ".media", directory)
+    val temporary = File.createTempFile("attachment-", ".media", attachmentDirectory(context))
     try {
         resolver.openInputStream(uri)?.use { input ->
             temporary.outputStream().use { output ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var written = 0
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    written += count
-                    if (written > 25 * 1024 * 1024) throw IOException("Attachment too large")
-                    output.write(buffer, 0, count)
-                }
-                if (written == 0) throw IOException("Attachment is empty")
+                if (input.copyLimited(output, MAX_ATTACHMENT_BYTES) == 0L) throw IOException("Attachment is empty")
             }
         } ?: throw IOException("Attachment unavailable")
-        return Attachment(name = displayName ?: kind.label, kind = kind, path = temporary.absolutePath)
+        return Attachment(name = displayName ?: kind.label, kind = kind, path = temporary.name)
     } catch (error: Exception) {
         temporary.delete()
         throw error
@@ -191,11 +231,12 @@ internal fun AttachmentDialog(attachment: Attachment, close: () -> Unit) {
 @Composable
 private fun PhotoPreview(attachment: Attachment) {
     val context = LocalContext.current
-    val path = attachment.path
+    val path = attachment.localFile(context)?.absolutePath
     var loading by remember(attachment.id) { mutableStateOf(true) }
     val bitmap by produceState<Bitmap?>(null, attachment.id) {
         value = withContext(Dispatchers.IO) {
-            if (path == null) BitmapFactory.decodeResource(context.resources, R.drawable.example_visit_photo)
+            if (attachment.path == null) BitmapFactory.decodeResource(context.resources, R.drawable.example_visit_photo)
+            else if (path == null) null
             else {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, bounds)
@@ -251,7 +292,7 @@ private fun AudioPreview(attachment: Attachment) {
                 requireNotNull(context.resources.openRawResourceFd(R.raw.example_visit)).use {
                     media.setDataSource(it.fileDescriptor, it.startOffset, it.length)
                 }
-            } else media.setDataSource(attachment.path)
+            } else media.setDataSource(requireNotNull(attachment.localFile(context)).absolutePath)
             media.setOnPreparedListener {
                 duration = it.duration.coerceAtLeast(0)
                 player = it

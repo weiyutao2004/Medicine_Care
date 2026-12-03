@@ -1,0 +1,138 @@
+package com.medicinecare.app
+
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+internal const val MAX_ATTACHMENT_BYTES = 25L * 1024 * 1024
+private const val MAX_BACKUP_BYTES = 250L * 1024 * 1024
+private const val MAX_RECORD_BYTES = 16L * 1024 * 1024
+private const val RECORDS = "records.json"
+private const val ATTACHMENTS = "attachments/"
+private val attachmentName = Regex("[a-zA-Z0-9_-]{1,100}\\.(media|m4a)")
+
+internal fun attachmentDirectory(context: Context): File =
+    File(context.filesDir, "visit-attachments").also { check(it.isDirectory || it.mkdirs()) }
+
+internal fun Attachment.localFile(context: Context): File? =
+    path?.takeIf(attachmentName::matches)?.let { File(attachmentDirectory(context), it) }
+
+@Serializable
+private data class BackupRecords(val version: Int, val state: CareState)
+
+internal object CareBackup {
+    suspend fun export(context: Context, uri: Uri, state: CareState) = withContext(Dispatchers.IO) {
+        val attachments = state.visits.flatMap { it.attachments }.mapNotNull { it.localFile(context) }.distinctBy { it.name }
+        val records = careJson.encodeToString(BackupRecords.serializer(), BackupRecords(1, state.copy(deviceLockEnabled = false)))
+            .toByteArray(Charsets.UTF_8)
+        require(records.size <= MAX_RECORD_BYTES && attachments.sumOf(File::length) + records.size <= MAX_BACKUP_BYTES) {
+            "备份超出 250 MB 或记录大小上限。"
+        }
+        ZipOutputStream(requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).buffered()).use { zip ->
+            zip.putNextEntry(ZipEntry(RECORDS))
+            zip.write(records)
+            zip.closeEntry()
+            attachments.forEach { file ->
+                zip.putNextEntry(ZipEntry(ATTACHMENTS + file.name))
+                file.inputStream().use { it.copyLimited(zip, MAX_ATTACHMENT_BYTES) }
+                zip.closeEntry()
+            }
+        }
+    }
+
+    suspend fun restore(context: Context, uri: Uri, store: CareStore) {
+        val staged = mutableMapOf<String, File>()
+        try {
+            val snapshot = withContext(Dispatchers.IO) { decode(context, uri, staged) }
+            val restored = store.update { current -> snapshot.copy(deviceLockEnabled = current.deviceLockEnabled) }
+            val active = restored.visits.flatMap { it.attachments }.mapNotNull { it.path }.toSet()
+            withContext(Dispatchers.IO) { staged.values.filterNot { it.name in active }.forEach { it.delete() } }
+        } catch (failure: Exception) {
+            // Cancelled after a successful commit still leaves the files referenced by the database.
+            val active = store.state.value?.visits.orEmpty().flatMap { it.attachments }.mapNotNull { it.path }.toSet()
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                staged.values.filterNot { it.name in active }.forEach { it.delete() }
+            }
+            if (failure is CancellationException) throw failure
+            throw IllegalArgumentException("备份文件无效或读取失败，本机现有记录未被覆盖。", failure)
+        }
+    }
+
+    private fun decode(context: Context, uri: Uri, staged: MutableMap<String, File>): CareState {
+        var snapshot: BackupRecords? = null
+        var consumed = 0L
+        val source = requireNotNull(context.contentResolver.openInputStream(uri))
+        ZipInputStream(source.buffered()).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val name = entry.name
+                require(!entry.isDirectory)
+                val remaining = MAX_BACKUP_BYTES - consumed
+                if (name == RECORDS) {
+                    require(snapshot == null)
+                    val output = ByteArrayOutputStream()
+                    consumed += zip.copyLimited(output, minOf(remaining, MAX_RECORD_BYTES))
+                    snapshot = careJson.decodeFromString(BackupRecords.serializer(), output.toString(Charsets.UTF_8.name()))
+                } else {
+                    require(name.startsWith(ATTACHMENTS) && staged.size < 4_000)
+                    val filename = name.removePrefix(ATTACHMENTS)
+                    require(attachmentName.matches(filename) && filename !in staged)
+                    val file = File.createTempFile("restored-", "." + filename.substringAfterLast('.'), attachmentDirectory(context))
+                    staged[filename] = file
+                    consumed += FileOutputStream(file).use { zip.copyLimited(it, minOf(remaining, MAX_ATTACHMENT_BYTES)) }
+                }
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+        val backup = requireNotNull(snapshot)
+        require(backup.version == 1)
+        backup.state.checkBackup()
+        val visits = backup.state.visits.map { visit ->
+            visit.copy(attachments = visit.attachments.map { item ->
+                if (item.path == null) item else item.copy(path = staged.getValue(item.path).name)
+            })
+        }
+        return backup.state.copy(visits = visits)
+    }
+}
+
+internal fun InputStream.copyLimited(target: OutputStream, limit: Long): Long {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var total = 0L
+    while (true) {
+        val count = read(buffer)
+        if (count == -1) return total
+        total += count
+        require(total <= limit)
+        target.write(buffer, 0, count)
+    }
+}
+
+private fun CareState.checkBackup() {
+    val medicineIds = medicines.map { it.id }.toSet()
+    require(medicineIds.size == medicines.size && events.distinctBy { it.id }.size == events.size)
+    require(visits.distinctBy { it.id }.size == visits.size && pickups.distinctBy { it.id }.size == pickups.size)
+    require(snoozeMinutes in 1..60)
+    require(medicines.all { medicine ->
+        val remaining = medicine.loose
+        (remaining == null || remaining.signum() >= 0) &&
+            (medicine.threshold == null || medicine.threshold.signum() >= 0) &&
+            (medicine.plan == null || (medicine.plan.dose.signum() > 0 && medicine.plan.times.isNotEmpty()))
+    })
+    require(doses.all { (key, record) -> key == record.task.id && record.task.medicineId in medicineIds })
+    require(stockChanges.all { it.medicineId in medicineIds })
+    require(pickups.all { pickup -> pickup.lines.all { it.medicineId in medicineIds && it.amount.signum() > 0 } })
+    require(events.all { it.leadDays in 0..365 })
+}

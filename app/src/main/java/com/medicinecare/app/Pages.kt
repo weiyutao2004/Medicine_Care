@@ -2,6 +2,15 @@
 
 package com.medicinecare.app
 
+import android.Manifest
+import android.app.KeyguardManager
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,11 +37,11 @@ internal fun MedicinesPage(state: CareState, show: (Sheet) -> Unit) {
                 }
             }
             Text(
-                medicine.stock?.let { "${it.label()} ${medicine.unit}" } ?: "库存待登记",
+                medicine.stockLabel(),
                 style = MaterialTheme.typography.headlineSmall,
             )
             medicine.plan?.let { plan ->
-                Body("${plan.times.joinToString(" / ") { it.format(hourMinute) }} · 每次 ${plan.dose.label()} ${medicine.unit}")
+                Body("${plan.times.joinToString(" / ") { it.format(hourMinute) }} · 每次 ${plan.dose.doseLabel()} ${medicine.unit}")
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(onClick = { show(Sheet.MedicineDetail(medicine.id)) }) { Text("查看详情") }
@@ -73,7 +82,7 @@ internal fun MedicineDetail(
             "计划与库存" -> {
                 Panel {
                     Title("当前库存")
-                    Body(medicine.stock?.let { "${it.label()} ${medicine.unit}" } ?: "尚未登记")
+                    Body(medicine.stockLabel())
                     medicine.threshold?.let { Body("低库存阈值 · ${it.label()} ${medicine.unit}") }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = { show(Sheet.Inventory(medicineId)) }) { Text("盘点") }
@@ -84,7 +93,7 @@ internal fun MedicineDetail(
                     Title("服药计划")
                     if (plan == null) Body("按需记录")
                     else {
-                        Body("${plan.times.joinToString(" / ") { it.format(hourMinute) }} · 每次 ${plan.dose.label()} ${medicine.unit}")
+                        Body("${plan.times.joinToString(" / ") { it.format(hourMinute) }} · 每次 ${plan.dose.doseLabel()} ${medicine.unit}")
                         val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
                         Body(plan.days.sorted().joinToString("、") { "周" + weekdays[it.value - 1] })
                         Body("${plan.start} 至 ${plan.end ?: "长期"}")
@@ -108,7 +117,7 @@ internal fun MedicineDetail(
                     Panel {
                         Title(record.status.label)
                         if (!record.manual) Body("计划 · ${record.task.scheduled.readable()}")
-                        record.actual?.let { Body("实际 · ${it.readable()} · ${record.amount?.label()} ${medicine.unit}") }
+                        record.actual?.let { Body("实际 · ${it.readable()} · ${record.amount?.doseLabel()} ${medicine.unit}") }
                         record.snoozedUntil?.let { Body("延后至 ${it.readable()}") }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = { show(Sheet.DoseForm(medicineId, record.task)) }) {
@@ -126,6 +135,7 @@ internal fun MedicineDetail(
                         Title(change.reason)
                         val signed = if (change.delta.signum() > 0) "+${change.delta.label()}" else change.delta.label()
                         Body("$signed ${medicine.unit} · 结余 ${change.balance.label()} ${medicine.unit}")
+                        change.packages?.let { Body(it.label(medicine.unit)) }
                         Body(change.time.readable())
                     }
                 }
@@ -144,7 +154,7 @@ internal fun EventCard(event: CareEvent, show: (Sheet) -> Unit) {
             }
             Status(if (event.finished) event.status.label else event.kind.label)
         }
-        if (!event.finished) Body("演示提醒 · ${event.reminderAt.readable()}")
+        if (!event.finished) Body("提醒 · ${event.reminderAt.readable()}")
         TextButton(onClick = { show(Sheet.EventForm(event.kind, event)) }) { Text("查看安排") }
     }
 }
@@ -194,6 +204,7 @@ internal fun CarePage(state: CareState, show: (Sheet) -> Unit) {
                     pickup.lines.forEach { line ->
                         val medicine = state.medicine(line.medicineId)
                         Body("${medicine.name} · 入库 ${line.amount.label()} ${medicine.unit}")
+                        line.packages?.takeIf { it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
                     }
                 }
             }
@@ -204,44 +215,135 @@ internal fun CarePage(state: CareState, show: (Sheet) -> Unit) {
 @Composable
 internal fun SettingsPage(
     state: CareState,
-    update: ((CareState) -> CareState) -> Unit,
+    resumeCount: Int,
+    model: CareViewModel,
     notify: (String) -> Unit,
 ) {
-    var resetToDemo by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val context = LocalContext.current
+    var permissionChanges by remember { mutableIntStateOf(0) }
+    val hasPermission = remember(resumeCount, permissionChanges) { ReminderScheduler.canNotify(context) }
+    val exact = remember(resumeCount) { ReminderScheduler.canScheduleExact(context) }
+    val requestNotification = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        permissionChanges += 1
+        model.refreshReminders()
+    }
+    var restoreUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var loadSample by rememberSaveable { mutableStateOf(false) }
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        if (it != null) model.exportBackup(it) { notify("备份已导出") }
+    }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) restoreUri = it.toString()
+    }
+    val credential = context.getSystemService(KeyguardManager::class.java)
+
     PageHeader("设置")
     Panel {
-        Title("提醒")
-        Body("当前版本在应用内演示提醒。")
-        TextButton(onClick = { notify("测试提醒 · 这是一条应用内演示消息") }) { Text("发送测试提醒") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Title("系统提醒")
+            Switch(
+                checked = state.remindersEnabled,
+                onCheckedChange = { enabled -> model.update { it.copy(remindersEnabled = enabled) } },
+            )
+        }
+        Body(if (hasPermission) "通知权限已开启" else "通知权限未开启")
+        if (!hasPermission) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    TextButton(onClick = { requestNotification.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
+                        Text("请求通知权限")
+                    }
+                }
+                TextButton(onClick = {
+                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }) { Text("打开通知设置") }
+            }
+        }
+        Body(if (exact) "精确提醒可用" else "当前使用近似提醒，系统可能延迟通知")
+        if (!exact && Build.VERSION.SDK_INT >= 31) {
+            TextButton(onClick = {
+                context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    "package:${context.packageName}".toUri()))
+            }) { Text("开启精确提醒") }
+        }
+        TextButton(onClick = {
+            val test = Reminder("test", ReminderKind.TEST, LocalDateTime.now(), "用药管家 · 测试提醒", "系统通知已成功送达。")
+            if (!ReminderScheduler.show(context, test)) notify("请在系统中开启用药与就医提醒的通知权限。")
+        }) { Text("发送测试提醒") }
         HorizontalDivider()
         Title("默认延后时长")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(5, 10, 15, 30).forEach { value ->
                 FilterChip(selected = state.snoozeMinutes == value,
-                    onClick = { update { it.copy(snoozeMinutes = value) } }, label = { Text("$value 分钟") })
+                    onClick = { model.update { it.copy(snoozeMinutes = value) } }, label = { Text("$value 分钟") })
             }
         }
     }
     Panel {
-        Title("原型数据")
-        Body("用药、库存和就医记录随本次应用进程保留，应用重新启动后恢复示例数据。请使用示例资料试用。")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = { resetToDemo = false }) { Text("使用空白数据") }
-            TextButton(onClick = { resetToDemo = true }) { Text("恢复示例数据") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Title("启动锁")
+            Switch(checked = state.deviceLockEnabled, onCheckedChange = { enabled ->
+                if (enabled && !credential.isDeviceSecure) notify("请先在手机设置中设置锁屏密码。")
+                else model.save({ it.copy(deviceLockEnabled = enabled) }) {
+                    if (enabled) model.deviceUnlocked = false
+                }
+            })
+        }
+        Body("开启后，重新启动应用时需要使用手机锁屏凭据解锁。")
+        if (state.deviceLockEnabled) {
+            TextButton(onClick = { model.deviceUnlocked = false }) { Text("立即锁定") }
         }
     }
-    resetToDemo?.let { demo ->
+    Panel {
+        Title("本机数据")
+        Body("用药、库存、就医记录和附件保存在手机上。导出的备份 ZIP 包含记录和附件，请妥善保管。")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextButton(onClick = { exporter.launch("MedicineCare-${java.time.LocalDate.now()}.zip") }) { Text("导出备份") }
+            TextButton(onClick = { importer.launch(arrayOf("application/zip", "application/octet-stream")) }) {
+                Text("从备份恢复")
+            }
+            if (state.medicines.isEmpty() && state.visits.isEmpty() && state.events.isEmpty()) {
+                TextButton(onClick = { loadSample = true }) { Text("载入示例数据") }
+            }
+        }
+    }
+    restoreUri?.let { source ->
         AlertDialog(
-            onDismissRequest = { resetToDemo = null },
-            title = { Text(if (demo) "恢复示例数据？" else "使用空白数据？") },
-            text = { Text("本次试用中录入的记录将被清除。") },
+            onDismissRequest = { restoreUri = null },
+            title = { Text("恢复备份？") },
+            text = { Text("恢复会用备份中的记录和附件替换本机数据。") },
             confirmButton = {
                 TextButton(onClick = {
-                    update { if (demo) exampleState(LocalDateTime.now()) else CareState() }
-                    resetToDemo = null
-                }) { Text("确认") }
+                    restoreUri = null
+                    model.restoreBackup(source.toUri()) { notify("备份已恢复") }
+                }) { Text("恢复") }
             },
-            dismissButton = { TextButton(onClick = { resetToDemo = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { restoreUri = null }) { Text("取消") } },
+        )
+    }
+    if (loadSample) {
+        AlertDialog(
+            onDismissRequest = { loadSample = false },
+            title = { Text("载入示例数据？") },
+            text = { Text("示例药品和就诊记录会保存到本机，示例数据不会触发系统提醒。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    model.update { current ->
+                        if (current.medicines.isEmpty() && current.visits.isEmpty() && current.events.isEmpty()) {
+                            exampleState(LocalDateTime.now()).copy(
+                                remindersEnabled = false,
+                                deviceLockEnabled = current.deviceLockEnabled,
+                                snoozeMinutes = current.snoozeMinutes,
+                            )
+                        } else current
+                    }
+                    loadSample = false
+                }) { Text("载入") }
+            },
+            dismissButton = { TextButton(onClick = { loadSample = false }) { Text("取消") } },
         )
     }
 }
