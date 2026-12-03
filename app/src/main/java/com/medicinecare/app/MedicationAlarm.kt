@@ -253,10 +253,8 @@ class MedicationAlarmActivity : ComponentActivity() {
                                 MedicationAlarm.stop(this@MedicationAlarmActivity, alarm.id)
                                 val target = Intent(this@MedicationAlarmActivity, MainActivity::class.java)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                if (alarm.count == 1) {
-                                    target.putExtra(ReminderScheduler.EXTRA_ID, alarm.id)
-                                    target.putExtra(ReminderScheduler.EXTRA_KIND, ReminderKind.DOSE.name)
-                                }
+                                target.putExtra(ReminderScheduler.EXTRA_ID, if (alarm.count == 1) alarm.id else "")
+                                target.putExtra(ReminderScheduler.EXTRA_KIND, ReminderKind.DOSE.name)
                                 startActivity(target)
                                 finish()
                             }) { Text("查看用药") }
