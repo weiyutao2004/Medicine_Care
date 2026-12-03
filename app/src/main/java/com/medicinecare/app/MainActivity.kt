@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         model.openReminder(intent)
+        AutoBackup.resume(this)
         setContent { MaterialTheme(colorScheme = careColors) { CareApp(model, resumeCount) } }
     }
 

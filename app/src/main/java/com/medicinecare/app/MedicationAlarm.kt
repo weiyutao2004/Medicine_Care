@@ -1,0 +1,269 @@
+package com.medicinecare.app
+
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+internal data class AlarmSession(
+    val id: String,
+    val detail: String,
+    val count: Int,
+    val privateDetails: Boolean,
+    val test: Boolean,
+)
+
+internal object MedicationAlarm {
+    const val DISMISS = "com.medicinecare.app.DISMISS_MEDICATION_ALARM"
+    const val SESSION_ID = "dose-id"
+    private const val DETAIL = "dose-detail"
+    private const val COUNT = "dose-count"
+    private const val PRIVATE = "private-details"
+    private const val TEST = "test-alarm"
+    const val NOTIFICATION_ID = 8421
+    const val CHANNEL = "medication-alarm"
+
+    private val current = MutableStateFlow<AlarmSession?>(null)
+    val active = current.asStateFlow()
+
+    fun publish(session: AlarmSession?) { current.value = session }
+
+    fun start(context: Context, session: AlarmSession): Boolean = try {
+        val intent = Intent(context, MedicationAlarmService::class.java)
+            .putExtra(SESSION_ID, session.id)
+            .putExtra(DETAIL, session.detail)
+            .putExtra(COUNT, session.count)
+            .putExtra(PRIVATE, session.privateDetails)
+            .putExtra(TEST, session.test)
+        ContextCompat.startForegroundService(context, intent)
+        true
+    } catch (_: IllegalStateException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+
+    fun read(intent: Intent): AlarmSession? = intent.getStringExtra(SESSION_ID)?.let {
+        AlarmSession(it, intent.getStringExtra(DETAIL).orEmpty(), intent.getIntExtra(COUNT, 1),
+            intent.getBooleanExtra(PRIVATE, false), intent.getBooleanExtra(TEST, false))
+    }
+
+    // Android matches stopService by the explicit component, regardless of the Intent instance.
+    @android.annotation.SuppressLint("ImplicitSamInstance")
+    fun stop(context: Context, id: String? = null) {
+        if (id == null || active.value?.id == id) context.stopService(Intent(context, MedicationAlarmService::class.java))
+    }
+
+    fun notification(context: Context, session: AlarmSession): Notification {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "服药闹钟", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "响铃和锁屏亮屏提示"
+            setSound(null, null)
+        })
+        val display = PendingIntent.getActivity(context, 0,
+            Intent(context, MedicationAlarmActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val dismiss = PendingIntent.getBroadcast(context, 0,
+            Intent(context, ReminderReceiver::class.java).setAction(DISMISS).putExtra(SESSION_ID, session.id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notice = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_reminder)
+            .setContentTitle(if (session.test) "测试服药闹钟" else "服药时间到了")
+            .setContentText(if (session.test) "点按查看亮屏提示" else "有 ${session.count} 项用药提醒")
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setContentIntent(display)
+            .addAction(0, "关闭闹钟", dismiss)
+        if (AlarmPreferences.canShowOnLockScreen(context)) notice.setFullScreenIntent(display, true)
+        return notice.build()
+    }
+}
+
+class MedicationAlarmService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private val timeout = Runnable {
+        val pending = session
+        if (pending != null && !pending.test) {
+            ReminderScheduler.show(this, Reminder(pending.id, ReminderKind.DOSE, java.time.LocalDateTime.now(),
+                "服药提醒", "闹钟已停止，有 ${pending.count} 项提醒待查看。"))
+        }
+        stopSelf()
+    }
+    private val alarmAudio = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ALARM)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+    private var player: MediaPlayer? = null
+    private var session: AlarmSession? = null
+    private val audioFocus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(alarmAudio)
+        .setOnAudioFocusChangeListener { change ->
+            if (change == AudioManager.AUDIOFOCUS_LOSS) stopSelf()
+        }.build()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requested = intent?.let(MedicationAlarm::read)
+        if (requested == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        session = requested
+        MedicationAlarm.publish(requested)
+        try {
+            val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
+            ServiceCompat.startForeground(this, MedicationAlarm.NOTIFICATION_ID,
+                MedicationAlarm.notification(this, requested), type)
+        } catch (_: RuntimeException) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, if (requested.test) 15_000L else 120_000L)
+        releasePlayer()
+        val focus = getSystemService(AudioManager::class.java).requestAudioFocus(audioFocus)
+        if (focus == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            val defaultAlarm = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
+            val bundled = "android.resource://$packageName/${R.raw.medication_alarm}".toUri()
+            play(listOfNotNull(AlarmPreferences.customSound(this)?.let(Uri::fromFile), defaultAlarm, bundled))
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun play(sources: List<Uri>) {
+        val source = sources.firstOrNull() ?: return
+        val media = MediaPlayer()
+        player = media
+        fun nextSource() {
+            releasePlayer()
+            play(sources.drop(1))
+        }
+        try {
+            media.setAudioAttributes(alarmAudio)
+            media.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
+            media.isLooping = true
+            media.setDataSource(this, source)
+            media.setOnPreparedListener {
+                if (player === it && runCatching { it.start() }.isFailure) nextSource()
+            }
+            media.setOnErrorListener { failed, _, _ ->
+                if (player === failed) nextSource()
+                true
+            }
+            media.prepareAsync()
+        } catch (_: Exception) {
+            nextSource()
+        }
+    }
+
+    private fun releasePlayer() {
+        val previous = player
+        player = null
+        previous?.release()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(timeout)
+        releasePlayer()
+        getSystemService(AudioManager::class.java).abandonAudioFocusRequest(audioFocus)
+        if (MedicationAlarm.active.value == session) MedicationAlarm.publish(null)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+}
+
+class MedicationAlarmActivity : ComponentActivity() {
+    @Suppress("DEPRECATION")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        enableEdgeToEdge()
+        setContent {
+            val session by MedicationAlarm.active.collectAsStateWithLifecycle()
+            val alarm = session
+            LaunchedEffect(alarm) { if (alarm == null) finish() }
+            if (alarm != null) {
+                val dismiss = {
+                    MedicationAlarm.stop(this@MedicationAlarmActivity, alarm.id)
+                    finish()
+                }
+                BackHandler(onBack = dismiss)
+                MaterialTheme(colorScheme = careColors) {
+                    Column(
+                        Modifier.fillMaxSize().background(paper).safeDrawingPadding().padding(28.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(if (alarm.test) "测试服药闹钟" else "服药时间到了",
+                            style = MaterialTheme.typography.headlineMedium)
+                        val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+                        val detail = if (!alarm.privateDetails && !locked && alarm.count == 1) alarm.detail
+                            else if (alarm.test) "锁屏闹钟测试" else "有 ${alarm.count} 项用药提醒"
+                        Body(detail)
+                        Button(onClick = dismiss) { Text("关闭闹钟") }
+                        if (!alarm.test) {
+                            OutlinedButton(onClick = {
+                                MedicationAlarm.stop(this@MedicationAlarmActivity, alarm.id)
+                                val target = Intent(this@MedicationAlarmActivity, MainActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                if (alarm.count == 1) {
+                                    target.putExtra(ReminderScheduler.EXTRA_ID, alarm.id)
+                                    target.putExtra(ReminderScheduler.EXTRA_KIND, ReminderKind.DOSE.name)
+                                }
+                                startActivity(target)
+                                finish()
+                            }) { Text("查看用药") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

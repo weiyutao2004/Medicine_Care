@@ -43,7 +43,8 @@ internal object ReminderScheduler {
         val zone = ZoneId.systemDefault()
         val currentMillis = now.atZone(zone).toInstant().toEpochMilli()
         val existing = preferences.getLong(EXTRA_TIME, 0)
-        val next = state.nextReminderAt(now)?.atZone(zone)?.toInstant()?.toEpochMilli()
+        val nextReminder = state.nextReminderAt(now)
+        val next = nextReminder?.atZone(zone)?.toInstant()?.toEpochMilli()
         val overdue = existing > 0 && existing < currentMillis
         if (state.remindersEnabled && overdue && !replaceOverdue) return
         if (next == null) {
@@ -54,7 +55,12 @@ internal object ReminderScheduler {
         val alarm = alarm(context, next)
         if (canScheduleExact(context)) {
             try {
-                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm)
+                if (AlarmPreferences.read(context).enabled && state.nextTask(now)?.second == nextReminder) {
+                    val show = PendingIntent.getActivity(context, 1, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                    manager.setAlarmClock(AlarmManager.AlarmClockInfo(next, show), alarm)
+                } else {
+                    manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm)
+                }
             } catch (_: SecurityException) {
                 manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm)
             }
@@ -77,7 +83,14 @@ internal object ReminderScheduler {
         val now = LocalDateTime.now()
         val due = Instant.ofEpochMilli(scheduled).atZone(zone).toLocalDateTime()
         val through = maxOf(now, due)
-        state.remindersBetween(maxOf(due, through.minusHours(12)), through).forEach { show(context, it) }
+        val reminders = state.remindersBetween(maxOf(due, through.minusHours(12)), through)
+        val ringing = if (AlarmPreferences.read(context).enabled) reminders.filter {
+            it.kind == ReminderKind.DOSE && it.at >= through.minusMinutes(15)
+        } else emptyList()
+        val started = ringing.firstOrNull()?.let {
+            MedicationAlarm.start(context, AlarmSession(it.id, it.detail, ringing.size, state.deviceLockEnabled, test = false))
+        } ?: false
+        reminders.filterNot { started && it in ringing }.forEach { show(context, it) }
         refresh(context, state, through.plusSeconds(1), replaceOverdue = true)
     }
 
@@ -129,6 +142,10 @@ internal object ReminderScheduler {
 
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == MedicationAlarm.DISMISS) {
+            intent.getStringExtra(MedicationAlarm.SESSION_ID)?.let { MedicationAlarm.stop(context, it) }
+            return
+        }
         val result = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {

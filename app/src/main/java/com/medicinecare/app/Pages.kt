@@ -281,6 +281,7 @@ internal fun SettingsPage(
             }
         }
     }
+    MedicationAlarmSettings(state, resumeCount, hasPermission, model, notify)
     Panel {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
@@ -310,6 +311,7 @@ internal fun SettingsPage(
             }
         }
     }
+    AutomaticBackupSettings(model, notify) { restoreUri = it.toString() }
     restoreUri?.let { source ->
         AlertDialog(
             onDismissRequest = { restoreUri = null },
