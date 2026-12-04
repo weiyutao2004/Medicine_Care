@@ -341,7 +341,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
     val close: () -> Unit = { model.sheet = null }
     val update: ((CareState) -> CareState) -> Unit = model::update
 
-    LaunchedEffect(model.error) {
+    LaunchedEffect(model.error, model.sheet != null) {
         val error = model.error ?: return@LaunchedEffect
         if (model.sheet == null) {
             snackbar.showSnackbar(error)

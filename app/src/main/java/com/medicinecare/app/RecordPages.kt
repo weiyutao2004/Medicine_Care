@@ -159,6 +159,7 @@ internal fun AdminLoginDialog(model: CareViewModel, close: () -> Unit) {
         },
         confirmLabel = if (setup) "设置并进入" else "进入管理",
         confirmEnabled = !model.authenticating && secret.isNotBlank() && (!setup || verified),
+        error = model.authError,
     ) {
         if (setup && deviceSecure && !verified) {
             Body("首次设置时，先用手机锁屏凭据确认由设备持有人操作。")
@@ -170,7 +171,6 @@ internal fun AdminLoginDialog(model: CareViewModel, close: () -> Unit) {
             if (setup) PasswordInput("再次输入", repeat) { repeat = it }
         }
         if (model.authenticating) LinearProgressIndicator(Modifier.fillMaxWidth())
-        model.authError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 

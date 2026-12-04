@@ -41,6 +41,7 @@ internal fun CareDialog(
     confirm: (() -> Unit)? = null,
     confirmLabel: String = "保存",
     confirmEnabled: Boolean = true,
+    error: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -57,7 +58,8 @@ internal fun CareDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         content = content,
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Failure(error)
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = close) { Text(if (confirm == null) "关闭" else "取消") }
                         if (confirm != null) Button(onClick = confirm, enabled = confirmEnabled) { Text(confirmLabel) }
                     }
@@ -271,7 +273,7 @@ internal fun MedicineEditor(
                 requireNotNull(packaging), previous?.sealed ?: SealedStock(), media.items, previous?.archived ?: false),
                 opening?.takeUnless { stock.blank })
         }
-    }, confirmEnabled = !media.busy) {
+    }, confirmEnabled = !media.busy, error = error) {
         Field("药名", name, { name = it })
         if (previous == null) Field("单位", unit, { unit = it }, supporting = "例如片、粒、袋或毫升")
         else Body("库存单位 · $unit")
@@ -317,7 +319,6 @@ internal fun MedicineEditor(
             DateField("开始日期", start) { start = it }
             DateField("结束日期（选填）", end) { end = it }
         }
-        Failure(error)
     }
 }
 
@@ -328,10 +329,9 @@ internal fun InventoryEditor(medicine: Medicine, close: () -> Unit, save: (Stock
     CareDialog("盘点 · ${medicine.name}", close, confirm = {
         val count = input.count(medicine.packaging)
         if (count == null) error = "整盒和整板请填非负整数，散装数量可以填小数。" else save(count)
-    }) {
+    }, error = error) {
         if (medicine.packaging.unitsPerBlister != null) Body("整盒内的药板无需在整板一栏重复计数。")
         StockFields(medicine.packaging, medicine.unit, input) { input = it }
-        Failure(error)
     }
 }
 
@@ -376,14 +376,13 @@ internal fun DoseEditor(
                 error = failure.message
             }
         }
-    }) {
+    }, error = error) {
         Title(medicine.name)
         if (form.task != null && existing?.manual != true) Body("计划时间 · ${form.task.scheduled.readable()}")
         Body("当前库存 · ${medicine.stockLabel()}")
         DoseField("实际用量（${medicine.unit}）", amount) { amount = it }
         DateField("实际日期", date) { date = it }
         TimeField("实际时间", time) { time = it }
-        Failure(error)
     }
 }
 
@@ -405,14 +404,13 @@ internal fun VisitEditor(previous: Visit?, event: CareEvent?, close: () -> Unit,
             save(Visit(visitId, day, hospital.trim(), department.trim(), notes.trim(), advice.trim(),
                 media.items))
         }
-    }, confirmEnabled = !media.busy) {
+    }, confirmEnabled = !media.busy, error = error) {
         DateField("就诊日期", date) { date = it }
         Field("医院或诊所", hospital, { hospital = it })
         Field("科室（选填）", department, { department = it })
         Field("就诊要点（选填）", notes, { notes = it }, multiline = true)
         Field("医嘱（选填）", advice, { advice = it }, multiline = true)
         MediaFields(media, audioAllowed = true)
-        Failure(error)
     }
 }
 
@@ -463,7 +461,7 @@ internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, clo
         if (error == null && day != null) {
             save(Pickup(pickupId, day, location.trim(), entered, media.items, previous?.createdAt ?: LocalDateTime.now()))
         }
-    }, confirmLabel = if (previous == null) "确认入库" else "保存更正", confirmEnabled = !media.busy) {
+    }, confirmLabel = if (previous == null) "确认入库" else "保存更正", confirmEnabled = !media.busy, error = error) {
         DateField("实际取药日期", date) { date = it }
         Field("取药地点", location, { location = it })
         if (available.isEmpty()) Body("管理员添加药品后，就可以登记配药。")
@@ -478,7 +476,6 @@ internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, clo
             }
         }
         MediaFields(media)
-        Failure(error)
     }
 }
 
@@ -501,12 +498,11 @@ internal fun SymptomEditor(previous: Symptom?, close: () -> Unit, save: (Symptom
             else -> null
         }
         if (error == null && at != null) save(Symptom(symptomId, at, notes.trim(), media.items))
-    }, confirmEnabled = !media.busy) {
+    }, confirmEnabled = !media.busy, error = error) {
         DateField("开始不舒服的日期", date) { date = it }
         TimeField("开始时间", time) { time = it }
         Field("哪里不舒服（选填）", notes, { notes = it }, multiline = true)
         MediaFields(media, audioAllowed = true)
-        Failure(error)
     }
 }
 
@@ -536,7 +532,7 @@ internal fun EventEditor(
             close()
         }
     })
-    CareDialog(if (previous == null) "添加${kind.label}提醒" else "${kind.label}安排", close, confirm) {
+    CareDialog(if (previous == null) "添加${kind.label}提醒" else "${kind.label}安排", close, confirm, error = error) {
         if (previous?.finished == true) {
             Title(previous.title)
             Body("${previous.at.readable()} · ${previous.status.label}")
@@ -562,7 +558,6 @@ internal fun EventEditor(
                     }) { Text("取消此安排") }
                 }
             }
-            Failure(error)
         }
     }
 }
