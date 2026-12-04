@@ -129,7 +129,22 @@ internal data class Pickup(
     val lines: List<PickupLine>,
     val attachments: List<Attachment> = emptyList(),
     val createdAt: LocalDateTime? = null,
-)
+    val intervalDays: Int? = null,
+) {
+    init { require(intervalDays == null || intervalDays > 0) }
+
+    val nextEligibleDate: LocalDate? get() = intervalDays?.let { date.plusDays(it.toLong()) }
+}
+
+internal fun List<Pickup>.latestByMedicine(): Map<String, Pickup> = buildMap {
+    val order = compareBy<Pickup> { it.date }.thenBy { it.createdAt }
+    for (pickup in this@latestByMedicine) {
+        for (line in pickup.lines) {
+            val previous = get(line.medicineId)
+            if (previous == null || order.compare(pickup, previous) >= 0) put(line.medicineId, pickup)
+        }
+    }
+}
 
 @Serializable
 internal data class Symptom(
@@ -153,7 +168,7 @@ internal enum class TextSize(val title: String, val scale: Float) {
 }
 
 @Serializable
-internal enum class EventKind(val label: String) { VISIT("复诊"), PICKUP("配药 / 取药") }
+internal enum class EventKind(val label: String) { VISIT("复诊"), PICKUP("配药") }
 @Serializable
 internal enum class EventStatus(val label: String) { PLANNED("待办理"), COMPLETED("已登记"), CANCELLED("已取消") }
 

@@ -24,10 +24,11 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 @Composable
-internal fun RecordPage(state: CareState, today: LocalDate, show: (Sheet) -> Unit) {
+internal fun RecordPage(state: CareState, today: LocalDate, isAdmin: Boolean, show: (Sheet) -> Unit) {
     PageHeader("记一笔")
     val actions = listOf(
-        "补记服药" to Sheet.ChooseMedicine,
+        "添加复诊计划" to Sheet.EventForm(EventKind.VISIT),
+        "添加配药计划" to Sheet.EventForm(EventKind.PICKUP),
         "记就诊" to Sheet.VisitForm(),
         "记配药" to Sheet.PickupForm(),
         "记不舒服" to Sheet.SymptomForm(),
@@ -37,12 +38,18 @@ internal fun RecordPage(state: CareState, today: LocalDate, show: (Sheet) -> Uni
             Text(label, style = MaterialTheme.typography.titleLarge)
         }
     }
+    if (isAdmin) {
+        OutlinedButton(onClick = { show(Sheet.ChooseMedicine) }, Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+            Text("补记服药")
+        }
+    }
     StockTable(state, today)
 }
 
 @Composable
 private fun StockTable(state: CareState, today: LocalDate) {
     val medicines = state.medicines.filterNot { it.archived }
+    val latestPickups = remember(state.pickups) { state.pickups.latestByMedicine() }
     val forecasts = remember(medicines, state.doses, today) {
         val records = state.doses.values.groupBy { it.task.medicineId }
         medicines.associate { it.id to it.forecastStock(today, records[it.id].orEmpty()) }
@@ -59,6 +66,7 @@ private fun StockTable(state: CareState, today: LocalDate) {
             }
             val lowStockIds = state.lowStock.map { it.id }.toSet()
             medicines.forEach { medicine ->
+                val forecast = forecasts.getValue(medicine.id)
                 HorizontalDivider()
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -79,7 +87,17 @@ private fun StockTable(state: CareState, today: LocalDate) {
                         }
                     }
                     Column(Modifier.weight(1.15f)) {
-                        StockForecastCell(forecasts.getValue(medicine.id), today)
+                        StockForecastCell(forecast, today)
+                    }
+                }
+                latestPickups[medicine.id]?.let { pickup ->
+                    val next = pickup.nextEligibleDate
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Body("上次配药 ${pickup.date.stockDate(today)}")
+                        if (next != null) Body("下次可配药 ${next.stockDate(today)}")
+                    }
+                    if (next != null && forecast.runsOutBefore(next, today)) {
+                        Status("警告 · 配药日前可能缺药", cream, amber)
                     }
                 }
             }
@@ -97,13 +115,15 @@ private fun StockForecastCell(forecast: StockForecast, today: LocalDate) {
         StockForecast.BeyondCalendar -> Body("预计长期够用")
         is StockForecast.Ends -> {
             val days = forecast.date.toEpochDay() - today.toEpochDay() + if (forecast.insufficient) 0 else 1
-            val monthDay = forecast.date.format(dateLabel)
-            val date = if (forecast.date.year == today.year) monthDay else "${forecast.date.year}年$monthDay"
+            val date = forecast.date.stockDate(today)
             Title(if (days == 0L) "不足 1 天" else "约 $days 天")
             Body(if (forecast.insufficient) "${date}起不足一剂" else "${date}用完")
         }
     }
 }
+
+private fun LocalDate.stockDate(today: LocalDate): String =
+    if (year == today.year) format(dateLabel) else "${year}年${format(dateLabel)}"
 
 private enum class LogKind(val title: String) {
     DOSES("服药"), VISITS("就诊"), PICKUPS("配药"), SYMPTOMS("病情"), STOCK("库存"), ADMIN("管理")
@@ -347,6 +367,8 @@ internal fun PickupRecordDetail(pickup: Pickup, state: CareState, close: () -> U
     CareDialog("配药详情", close) {
         Title(pickup.location)
         Body(pickup.date.toString())
+        pickup.intervalDays?.let { Body("配药间隔 · $it 天") }
+        pickup.nextEligibleDate?.let { Body("下次可配药 $it") }
         pickup.lines.forEach { line ->
             val medicine = state.medicine(line.medicineId)
             Body("${medicine.name} · ${line.amount.label()} ${medicine.unit}")

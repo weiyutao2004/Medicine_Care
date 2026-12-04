@@ -1,6 +1,9 @@
 package com.medicinecare.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigDecimal
 import java.time.DayOfWeek
@@ -57,5 +60,35 @@ class StockForecastTest {
         val large = medicine.copy(plan = daily, stock = BigDecimal("100000000"))
         assertEquals(StockForecast.Ends(friday.plusDays(9_999_999_999), insufficient = false),
             large.forecastStock(friday, emptyList()))
+    }
+
+    @Test
+    fun refillDateUsesTheLatestActualPickupForEachDrug() {
+        val firstDrug = PickupLine("first", BigDecimal.ONE)
+        val otherDrug = PickupLine("other", BigDecimal.ONE)
+        val common = Pickup(date = friday.minusDays(2), location = "药房", lines = listOf(firstDrug, otherDrug),
+            intervalDays = 30)
+        val morningPickup = Pickup(date = friday, location = "门诊", lines = listOf(firstDrug),
+            createdAt = friday.atTime(morning), intervalDays = 20)
+        val latest = morningPickup.copy(id = id(), createdAt = friday.atTime(evening), intervalDays = null)
+        val olderEnteredLast = common.copy(id = id(), date = friday.minusDays(6), createdAt = friday.plusDays(1).atTime(morning))
+        val byMedicine = listOf(latest, morningPickup, common, olderEnteredLast).latestByMedicine()
+        assertEquals(latest, byMedicine["first"])
+        assertNull(byMedicine["first"]?.nextEligibleDate)
+        assertEquals(friday.plusDays(28), byMedicine["other"]?.nextEligibleDate)
+        val legacy = careJson.decodeFromString(Pickup.serializer(), """{"date":"2026-12-04","location":"药房","lines":[]}""")
+        assertNull(legacy.intervalDays)
+        assertNull(legacy.nextEligibleDate)
+    }
+
+    @Test
+    fun refillWarningRequiresAnExactOrEstimatedShortageBeforeTheEligibleDate() {
+        val eligible = friday.plusDays(7)
+        assertTrue(StockForecast.Ends(eligible.minusDays(1), insufficient = false).runsOutBefore(eligible, friday))
+        assertTrue(StockForecast.Ends(eligible.minusDays(1), insufficient = true).runsOutBefore(eligible, friday))
+        assertFalse(StockForecast.Ends(eligible, insufficient = false).runsOutBefore(eligible, friday))
+        assertFalse(StockForecast.Ends(eligible.plusDays(1), insufficient = false).runsOutBefore(eligible, friday))
+        assertTrue(StockForecast.Empty.runsOutBefore(eligible, friday))
+        assertFalse(StockForecast.UnknownStock.runsOutBefore(eligible, friday))
     }
 }

@@ -13,6 +13,12 @@ internal sealed interface StockForecast {
     data class Ends(val date: LocalDate, val insufficient: Boolean) : StockForecast
 }
 
+internal fun StockForecast.runsOutBefore(nextDate: LocalDate, today: LocalDate): Boolean = when (this) {
+    StockForecast.Empty -> today < nextDate
+    is StockForecast.Ends -> date < nextDate
+    else -> false
+}
+
 internal fun Medicine.forecastStock(today: LocalDate, records: List<DoseRecord>): StockForecast {
     var remaining = stock ?: return StockForecast.UnknownStock
     if (remaining.signum() == 0) return StockForecast.Empty

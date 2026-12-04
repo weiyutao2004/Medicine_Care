@@ -426,6 +426,7 @@ internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, clo
     val available = medicines.filter { !it.archived || previous?.lines?.any { line -> line.medicineId == it.id } == true }
     var date by rememberSaveable { mutableStateOf(previous?.date?.toString() ?: LocalDate.now().toString()) }
     var location by rememberSaveable { mutableStateOf(previous?.location ?: form.event?.title.orEmpty()) }
+    var interval by rememberSaveable { mutableStateOf(previous?.intervalDays?.toString().orEmpty()) }
     val initial = remember(previous) {
         previous?.lines?.associate { line ->
             val medicine = medicines.first { it.id == line.medicineId }
@@ -444,6 +445,7 @@ internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, clo
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     CareDialog(if (previous == null) "登记配药入库" else "更正配药记录", close, confirm = {
         val day = parseDate(date)
+        val intervalDays = interval.trim().toIntOrNull()
         val chosen = available.filter { amounts.containsKey(it.id) }
         val entered = chosen.mapNotNull { medicine ->
             val input = amounts[medicine.id] ?: return@mapNotNull null
@@ -454,16 +456,20 @@ internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, clo
             if (quantity.signum() <= 0) null else PickupLine(medicine.id, quantity, count)
         }
         error = when {
-            day == null || day > LocalDate.now() || location.isBlank() -> "请填写取药地点及有效的日期。"
+            day == null || day > LocalDate.now() || location.isBlank() -> "请填写配药地点及有效的日期。"
+            interval.isNotBlank() && (intervalDays == null || intervalDays <= 0) -> "配药间隔请填写大于零的整数天数，或留空。"
             entered.isEmpty() || entered.size != chosen.size -> "请至少填写一种药品的实际入库数量。"
             else -> null
         }
         if (error == null && day != null) {
-            save(Pickup(pickupId, day, location.trim(), entered, media.items, previous?.createdAt ?: LocalDateTime.now()))
+            save(Pickup(pickupId, day, location.trim(), entered, media.items,
+                previous?.createdAt ?: LocalDateTime.now(), intervalDays = intervalDays))
         }
     }, confirmLabel = if (previous == null) "确认入库" else "保存更正", confirmEnabled = !media.busy, error = error) {
-        DateField("实际取药日期", date) { date = it }
-        Field("取药地点", location, { location = it })
+        DateField("实际配药日期", date) { date = it }
+        Field("配药地点", location, { location = it })
+        Field("配药间隔（天，选填）", interval, { interval = it }, number = true,
+            supporting = "从实际配药日期起算，适用于本次登记的药品。")
         if (available.isEmpty()) Body("管理员添加药品后，就可以登记配药。")
         else Body(if (previous == null) "只填写实际拿到的药品数量。" else "修改数量后按差额调整库存，可在药品详情复核包装。")
         available.forEach { medicine ->
@@ -513,7 +519,7 @@ internal fun EventEditor(
     suggestedTitle: String,
     close: () -> Unit,
     show: (Sheet) -> Unit,
-    update: ((CareState) -> CareState) -> Unit,
+    save: (CareEvent) -> Unit,
 ) {
     val eventId = rememberSaveable { previous?.id ?: id() }
     var title by rememberSaveable { mutableStateOf(previous?.title ?: suggestedTitle) }
@@ -528,11 +534,10 @@ internal fun EventEditor(
         if (title.isBlank() || day == null || clock == null || leadDays == null || leadDays !in 0..365) {
             error = "请检查名称、日期、时间及提前天数（0–365）。"
         } else {
-            update { it.saveEvent(CareEvent(eventId, kind, title.trim(), day.atTime(clock), leadDays)) }
-            close()
+            save(CareEvent(eventId, kind, title.trim(), day.atTime(clock), leadDays))
         }
     })
-    CareDialog(if (previous == null) "添加${kind.label}提醒" else "${kind.label}安排", close, confirm, error = error) {
+    CareDialog(if (previous == null) "添加${kind.label}计划" else "${kind.label}安排", close, confirm, error = error) {
         if (previous?.finished == true) {
             Title(previous.title)
             Body("${previous.at.readable()} · ${previous.status.label}")
@@ -551,10 +556,9 @@ internal fun EventEditor(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
                         show(if (kind == EventKind.VISIT) Sheet.VisitForm(event = previous) else Sheet.PickupForm(event = previous))
-                    }) { Text(if (kind == EventKind.VISIT) "登记就诊" else "登记取药入库") }
+                    }) { Text(if (kind == EventKind.VISIT) "登记就诊" else "登记配药入库") }
                     TextButton(onClick = {
-                        update { it.saveEvent(previous.copy(status = EventStatus.CANCELLED)) }
-                        close()
+                        save(previous.copy(status = EventStatus.CANCELLED))
                     }) { Text("取消此安排") }
                 }
             }

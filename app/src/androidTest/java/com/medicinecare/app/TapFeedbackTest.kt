@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -24,6 +25,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.math.BigDecimal
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 class TapFeedbackTest {
@@ -57,11 +59,9 @@ class TapFeedbackTest {
     @Test
     fun tabsAndRecordButtonsOpenTheExpectedScreens() {
         tab("RECORD")
-        tap("补记服药")
-        visible("选择要补记的药")
-        tap(medicine.name)
-        dialogTitle("补记服药")
-        tap("取消")
+        compose.onNodeWithText("补记服药").assertDoesNotExist()
+        addPlan(EventKind.VISIT, "测试复诊计划")
+        addPlan(EventKind.PICKUP, "测试配药计划")
 
         tap("记就诊")
         visible("新增就诊")
@@ -76,7 +76,7 @@ class TapFeedbackTest {
         tap("记配药")
         visible("登记配药入库")
         tap("确认入库")
-        visible("请填写取药地点及有效的日期。")
+        visible("请填写配药地点及有效的日期。")
         tap("取消")
 
         tap("记不舒服")
@@ -100,9 +100,14 @@ class TapFeedbackTest {
         tap("查看药品")
         tap(medicine.name)
         visible("当前库存")
+        compose.onNodeWithText("补记服药").assertDoesNotExist()
         tap("库存流水")
         compose.onNodeWithText("库存流水").assertIsSelected()
         tap("关闭")
+        compose.onAllNodesWithText("查看安排").onFirst().performScrollTo().performTouchInput { click() }
+        compose.onNode(hasText("测试复诊计划") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText("取消此安排").assertDoesNotExist()
+        compose.onNodeWithText("保存").assertDoesNotExist()
     }
 
     @Test
@@ -124,17 +129,40 @@ class TapFeedbackTest {
         tab("RECORD")
         tap("记配药")
         compose.onAllNodes(hasSetTextAction())[1].performTextInput("测试药房")
+        compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextInput("0")
         tap(medicine.name, scroll = true)
-        compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextInput("2")
+        compose.onAllNodes(hasSetTextAction())[3].performScrollTo().performTextInput("2")
+        tap("确认入库")
+        visible("配药间隔请填写大于零的整数天数，或留空。")
+        compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextReplacement("30")
         tap("确认入库")
         compose.waitUntil(15_000) {
             store.state.value?.medicine(medicine.id)?.stock?.compareTo(BigDecimal("11.5")) == 0
         }
         waitFor("配药详情")
         visible("测试药房")
+        visible("配药间隔 · 30 天")
         assertEquals(1, store.state.value?.pickups?.size)
         tap("关闭")
         compose.onNodeWithText("11.5 片").performScrollTo().assertIsDisplayed()
+        val today = LocalDate.now()
+        val next = today.plusDays(30)
+        val nextLabel = if (next.year == today.year) next.format(dateLabel) else "${next.year}年${next.format(dateLabel)}"
+        compose.onNodeWithText("上次配药 ${today.format(dateLabel)}").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("下次可配药 $nextLabel").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("警告 · 配药日前可能缺药").performScrollTo().assertIsDisplayed()
+    }
+
+    private fun addPlan(kind: EventKind, title: String) {
+        val label = "添加${kind.label}计划"
+        tap(label)
+        dialogTitle(label)
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(title)
+        tap("保存")
+        compose.waitUntil(15_000) {
+            store.state.value?.events?.any { it.kind == kind && it.title == title } == true &&
+                compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+        }
     }
 
     private fun tab(id: String) {

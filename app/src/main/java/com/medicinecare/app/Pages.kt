@@ -127,12 +127,16 @@ internal fun MedicineDetail(
                                 }) { notify(if (plan.paused) "已恢复计划" else "已暂停计划") }
                             }) { Text(if (plan.paused) "恢复计划" else "暂停计划") }
                         }
-                        if (!medicine.archived) TextButton(onClick = { show(Sheet.DoseForm(medicineId)) }) { Text("补记服药") }
+                        if (canManageMedicine && !medicine.archived) {
+                            TextButton(onClick = { show(Sheet.DoseForm(medicineId)) }) { Text("补记服药") }
+                        }
                     }
                 }
             }
             "服药记录" -> {
-                if (!medicine.archived) Button(onClick = { show(Sheet.DoseForm(medicineId)) }) { Text("补记服药") }
+                if (canManageMedicine && !medicine.archived) {
+                    Button(onClick = { show(Sheet.DoseForm(medicineId)) }) { Text("补记服药") }
+                }
                 if (records.isEmpty()) Body("暂无服药记录")
                 records.forEach { record ->
                     Panel {
@@ -183,7 +187,7 @@ internal fun EventCard(event: CareEvent, show: (Sheet) -> Unit) {
 @Composable
 internal fun CarePage(state: CareState, show: (Sheet) -> Unit) {
     var tab by rememberSaveable { mutableStateOf("安排") }
-    PageHeader("就医", "复诊、取药和就诊档案")
+    PageHeader("就医", "复诊、配药和就诊档案")
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         val sections = listOf("安排", "就诊记录", "配药记录")
         sections.forEachIndexed { index, label ->
@@ -197,9 +201,9 @@ internal fun CarePage(state: CareState, show: (Sheet) -> Unit) {
         "安排" -> {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { show(Sheet.EventForm(EventKind.VISIT)) }) { Text("添加复诊") }
-                OutlinedButton(onClick = { show(Sheet.EventForm(EventKind.PICKUP)) }) { Text("添加取药") }
+                OutlinedButton(onClick = { show(Sheet.EventForm(EventKind.PICKUP)) }) { Text("添加配药") }
             }
-            if (state.events.isEmpty()) Panel { Body("暂无复诊或取药安排") }
+            if (state.events.isEmpty()) Panel { Body("暂无复诊或配药安排") }
             state.events.sortedWith(compareBy<CareEvent> { it.finished }.thenBy { it.at }).forEach { EventCard(it, show) }
         }
         "就诊记录" -> {
@@ -227,6 +231,7 @@ internal fun CarePage(state: CareState, show: (Sheet) -> Unit) {
                         Body("${medicine.name} · 入库 ${line.amount.label()} ${medicine.unit}")
                         line.packages?.takeIf { it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
                     }
+                    TextButton(onClick = { show(Sheet.PickupDetail(pickup.id)) }) { Text("查看配药") }
                 }
             }
         }

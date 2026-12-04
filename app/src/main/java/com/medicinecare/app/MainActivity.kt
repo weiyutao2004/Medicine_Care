@@ -179,12 +179,17 @@ internal class CareViewModel(private val application: Application) : AndroidView
     fun recordDose(task: DoseTask, amount: java.math.BigDecimal, actual: LocalDateTime, manual: Boolean,
                    edit: Boolean, completed: () -> Unit) {
         val time = LocalDateTime.now()
-        val operation: (CareState) -> CareState = { before -> before.take(task, amount, actual, time, edit, manual) }
-        if (edit) saveAdmin("更正服药记录", operation, completed)
-        else commit(completed) { before ->
-            require(!before.medicine(task.medicineId).archived) { "此药已归档，请让管理员恢复后再登记。" }
-            require(before.doses[task.id]?.status != DoseStatus.SKIPPED) { "已保存的记录需要由管理员更正。" }
-            operation(before)
+        val operation: (CareState) -> CareState = { before ->
+            if (!edit) {
+                require(!before.medicine(task.medicineId).archived) { "此药已归档，请让管理员恢复后再登记。" }
+                require(before.doses[task.id]?.status != DoseStatus.SKIPPED) { "已保存的记录需要由管理员更正。" }
+            }
+            before.take(task, amount, actual, time, edit, manual)
+        }
+        when {
+            edit -> saveAdmin("更正服药记录", operation, completed)
+            manual -> saveAdmin("补记服药", operation, completed)
+            else -> commit(completed, operation)
         }
     }
 
@@ -213,6 +218,22 @@ internal class CareViewModel(private val application: Application) : AndroidView
     fun saveSymptom(symptom: Symptom, editing: Boolean, done: () -> Unit) {
         if (editing) saveAdmin("更正病情记录", { it.saveSymptom(symptom) }, done)
         else commit(done) { if (it.symptoms.any { item -> item.id == symptom.id }) it else it.saveSymptom(symptom) }
+    }
+
+    fun saveCarePlan(event: CareEvent, editing: Boolean, done: () -> Unit) {
+        if (editing) {
+            val action = if (event.status == EventStatus.CANCELLED) "取消${event.kind.label}计划" else "修改${event.kind.label}计划"
+            saveAdmin(action, { before ->
+                val current = before.events.firstOrNull { it.id == event.id && it.kind == event.kind }
+                if (current == event) before else {
+                    require(current != null && !current.finished) { "此计划已结束。" }
+                    before.saveEvent(event)
+                }
+            }, done)
+        } else commit(done) { before ->
+            require(event.status == EventStatus.PLANNED) { "只能添加待办理的计划。" }
+            if (before.events.any { it.id == event.id }) before else before.saveEvent(event)
+        }
     }
 
     private fun CareState.completeEvent(eventId: String?, kind: EventKind): CareState {
@@ -367,7 +388,6 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
     val notify: (String) -> Unit = { message -> scope.launch { snackbar.showSnackbar(message) } }
     val show: (Sheet) -> Unit = { model.sheet = it }
     val close: () -> Unit = { model.sheet = null }
-    val update: ((CareState) -> CareState) -> Unit = model::update
 
     LaunchedEffect(model.error, model.sheet != null) {
         val error = model.error ?: return@LaunchedEffect
@@ -390,7 +410,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                 ) {
                     when (tab) {
                         Tab.TODAY -> TodayPage(state, now, show, model)
-                        Tab.RECORD -> RecordPage(state, now.toLocalDate(), show)
+                        Tab.RECORD -> RecordPage(state, now.toLocalDate(), model.isAdmin, show)
                         Tab.LOG -> CareLogPage(state, model, show)
                         Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
                     }
@@ -420,7 +440,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             null -> Unit
             Sheet.AdminLogin -> AdminLoginDialog(model, close)
             Sheet.AdminRecovery -> AdminRecoveryDialog(model, close) { notify("管理员口令已重设") }
-            Sheet.ChooseMedicine, Sheet.BrowseMedicines -> CareDialog(
+            Sheet.ChooseMedicine, Sheet.BrowseMedicines -> if (open == Sheet.BrowseMedicines || model.isAdmin) CareDialog(
                 if (open == Sheet.ChooseMedicine) "选择要补记的药" else "查看药品", close,
             ) {
                 val active = state.medicines.filterNot { it.archived }
@@ -430,7 +450,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                         show(if (open == Sheet.ChooseMedicine) Sheet.DoseForm(medicine.id) else Sheet.MedicineDetail(medicine.id))
                     }, modifier = Modifier.fillMaxWidth()) { Text(medicine.name) }
                 }
-            }
+            } else Unit
             is Sheet.MedicineForm -> if (model.isAdmin) MedicineEditor(open.item, close) { medicine, initialStock ->
                 model.saveAdmin(if (open.item == null) "添加药品" else "修改药品与用药计划", { previous ->
                     val saved = previous.saveMedicine(medicine)
@@ -463,7 +483,8 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                     if (model.sheet == open) show(Sheet.MedicineDetail(open.medicineId))
                 }
             } else Unit
-            is Sheet.DoseForm -> if (model.isAdmin || state.doses[open.task?.id]?.status !in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED)) {
+            is Sheet.DoseForm -> if (model.isAdmin || (open.task != null &&
+                state.doses[open.task.id]?.status !in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED))) {
                 DoseEditor(state, open, close) { task, amount, actual, edit ->
                     model.recordDose(task, amount, actual, open.task == null, edit) {
                         if (model.sheet == open) close()
@@ -496,8 +517,14 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             is Sheet.SymptomDetail -> state.symptoms.firstOrNull { it.id == open.id }?.let {
                 SymptomRecordDetail(it, close, show, model)
             }
-            is Sheet.EventForm -> if (model.isAdmin) EventEditor(open.kind, open.item, open.suggestedTitle, close, show, update)
-                else open.item?.let { EventRecordDetail(it, close, show) }
+            is Sheet.EventForm -> if (model.isAdmin || open.item == null) {
+                EventEditor(open.kind, open.item, open.suggestedTitle, close, show) { event ->
+                    model.saveCarePlan(event, editing = open.item != null) {
+                        if (model.sheet == open) close()
+                        if (open.item == null) notify("已添加${event.kind.label}计划")
+                    }
+                }
+            } else EventRecordDetail(open.item, close, show)
         }
     }
     if (model.sheet != null) model.error?.let { message ->
