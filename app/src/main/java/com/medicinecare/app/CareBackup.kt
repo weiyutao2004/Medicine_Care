@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayOutputStream
@@ -16,7 +17,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 internal const val MAX_ATTACHMENT_BYTES = 25L * 1024 * 1024
-private const val MAX_BACKUP_BYTES = 250L * 1024 * 1024
+internal const val MAX_BACKUP_BYTES = 250L * 1024 * 1024
 private const val MAX_RECORD_BYTES = 16L * 1024 * 1024
 private const val RECORDS = "records.json"
 private const val ATTACHMENTS = "attachments/"
@@ -25,27 +26,31 @@ private val attachmentName = Regex("[a-zA-Z0-9_-]{1,100}\\.(media|m4a)")
 internal fun attachmentDirectory(context: Context): File =
     File(context.filesDir, "visit-attachments").also { check(it.isDirectory || it.mkdirs()) }
 
-internal fun Attachment.localFile(context: Context): File? =
-    path?.takeIf(attachmentName::matches)?.let { File(attachmentDirectory(context), it) }
+internal fun Attachment.localFile(context: Context, directory: File? = null): File? =
+    path?.takeIf(attachmentName::matches)?.let { File(directory ?: attachmentDirectory(context), it) }
 
 @Serializable
 private data class BackupRecords(val version: Int, val state: CareState)
 
 internal object CareBackup {
     suspend fun export(context: Context, uri: Uri, state: CareState) = withContext(Dispatchers.IO) {
+        requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { write(context, it, state) }
+    }
+
+    fun write(context: Context, output: OutputStream, state: CareState, checkActive: () -> Unit = {}) {
         val attachments = state.attachments().mapNotNull { it.localFile(context) }.distinctBy { it.name }
         val records = careJson.encodeToString(BackupRecords.serializer(), BackupRecords(2, state.copy(deviceLockEnabled = false)))
             .toByteArray(Charsets.UTF_8)
         require(records.size <= MAX_RECORD_BYTES && attachments.sumOf(File::length) + records.size <= MAX_BACKUP_BYTES) {
             "备份超出 250 MB 或记录大小上限。"
         }
-        ZipOutputStream(requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).buffered()).use { zip ->
+        ZipOutputStream(output.buffered()).use { zip ->
             zip.putNextEntry(ZipEntry(RECORDS))
             zip.write(records)
             zip.closeEntry()
             attachments.forEach { file ->
                 zip.putNextEntry(ZipEntry(ATTACHMENTS + file.name))
-                file.inputStream().use { it.copyLimited(zip, MAX_ATTACHMENT_BYTES) }
+                file.inputStream().use { it.copyLimited(zip, MAX_ATTACHMENT_BYTES, checkActive) }
                 zip.closeEntry()
             }
         }
@@ -54,7 +59,13 @@ internal object CareBackup {
     suspend fun restore(context: Context, uri: Uri, store: CareStore, authorized: () -> Unit = {}) {
         val staged = mutableMapOf<String, File>()
         try {
-            val snapshot = withContext(Dispatchers.IO) { decode(context, uri, staged) }
+            val snapshot = withContext(Dispatchers.IO) {
+                val directory = attachmentDirectory(context)
+                val coroutine = kotlin.coroutines.coroutineContext
+                requireNotNull(context.contentResolver.openInputStream(uri)).use { source ->
+                    read(source, directory, staged, coroutine::ensureActive)
+                }
+            }
             val restored = store.update { current ->
                 authorized()
                 snapshot.copy(deviceLockEnabled = current.deviceLockEnabled)
@@ -72,10 +83,15 @@ internal object CareBackup {
         }
     }
 
-    private fun decode(context: Context, uri: Uri, staged: MutableMap<String, File>): CareState {
+    fun read(
+        source: InputStream,
+        directory: File,
+        staged: MutableMap<String, File>,
+        checkActive: () -> Unit = {},
+        syncAttachments: Boolean = false,
+    ): CareState {
         var snapshot: BackupRecords? = null
         var consumed = 0L
-        val source = requireNotNull(context.contentResolver.openInputStream(uri))
         ZipInputStream(source.buffered()).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
@@ -85,15 +101,19 @@ internal object CareBackup {
                 if (name == RECORDS) {
                     require(snapshot == null)
                     val output = ByteArrayOutputStream()
-                    consumed += zip.copyLimited(output, minOf(remaining, MAX_RECORD_BYTES))
+                    consumed += zip.copyLimited(output, minOf(remaining, MAX_RECORD_BYTES), checkActive)
                     snapshot = careJson.decodeFromString(BackupRecords.serializer(), output.toString(Charsets.UTF_8.name()))
                 } else {
                     require(name.startsWith(ATTACHMENTS) && staged.size < 4_000)
                     val filename = name.removePrefix(ATTACHMENTS)
                     require(attachmentName.matches(filename) && filename !in staged)
-                    val file = File.createTempFile("restored-", "." + filename.substringAfterLast('.'), attachmentDirectory(context))
+                    val file = File.createTempFile("restored-", "." + filename.substringAfterLast('.'), directory)
                     staged[filename] = file
-                    consumed += FileOutputStream(file).use { zip.copyLimited(it, minOf(remaining, MAX_ATTACHMENT_BYTES)) }
+                    consumed += FileOutputStream(file).use { output ->
+                        val size = zip.copyLimited(output, minOf(remaining, MAX_ATTACHMENT_BYTES), checkActive)
+                        if (syncAttachments) output.fd.sync()
+                        size
+                    }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
@@ -108,10 +128,11 @@ internal object CareBackup {
     }
 }
 
-internal fun InputStream.copyLimited(target: OutputStream, limit: Long): Long {
+internal fun InputStream.copyLimited(target: OutputStream, limit: Long, checkActive: () -> Unit = {}): Long {
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
     var total = 0L
     while (true) {
+        checkActive()
         val count = read(buffer)
         if (count == -1) return total
         total += count

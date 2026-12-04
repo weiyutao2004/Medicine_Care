@@ -24,9 +24,9 @@ import kotlin.coroutines.resume
 
 internal const val PHOTO_ALBUM = "用药管家"
 
-internal suspend fun savePhotoToAlbum(context: Context, attachment: Attachment): Uri = withContext(Dispatchers.IO) {
+internal suspend fun savePhotoToAlbum(context: Context, attachment: Attachment, directory: File? = null): Uri = withContext(Dispatchers.IO) {
     require(attachment.kind == AttachmentKind.PHOTO)
-    val file = attachment.localFile(context)
+    val file = attachment.localFile(context, directory)
     val source: () -> InputStream = if (attachment.path == null) {
         { context.resources.openRawResource(R.raw.example_visit_photo) }
     } else {

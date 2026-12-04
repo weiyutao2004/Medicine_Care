@@ -64,6 +64,7 @@ internal fun PhotoViewer(photos: List<Attachment>, startIndex: Int, close: () ->
         }
 
         val context = LocalContext.current
+        val directory = LocalArchiveAttachments.current
         val scope = rememberCoroutineScope()
         val pager = rememberPagerState(initialPage = startIndex) { photos.size }
         var controls by rememberSaveable { mutableStateOf(true) }
@@ -79,7 +80,7 @@ internal fun PhotoViewer(photos: List<Attachment>, startIndex: Int, close: () ->
             message = null
             scope.launch {
                 try {
-                    savePhotoToAlbum(context.applicationContext, attachment)
+                    savePhotoToAlbum(context.applicationContext, attachment, directory)
                     message = "已保存到相册"
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -150,9 +151,10 @@ internal fun PhotoViewer(photos: List<Attachment>, startIndex: Int, close: () ->
 @Composable
 private fun ZoomablePhoto(attachment: Attachment, toggleControls: () -> Unit, onZoomChanged: (Boolean) -> Unit) {
     val context = LocalContext.current
+    val directory = LocalArchiveAttachments.current
     var loading by remember(attachment) { mutableStateOf(true) }
-    val bitmap by produceState<Bitmap?>(null, attachment) {
-        value = loadAttachmentBitmap(context, attachment, 3072)
+    val bitmap by produceState<Bitmap?>(null, attachment, directory) {
+        value = loadAttachmentBitmap(context, attachment, 3072, directory)
         loading = false
     }
     val image = bitmap

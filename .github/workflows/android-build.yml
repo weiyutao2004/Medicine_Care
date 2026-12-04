@@ -57,7 +57,7 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.medicinecare.app.TapFeedbackTest,com.medicinecare.app.AdminModeTest,com.medicinecare.app.AlarmDismissalTest,com.medicinecare.app.PhotoViewerTest,com.medicinecare.app.PhotoExportTest,com.medicinecare.app.MedicineManagementTest,com.medicinecare.app.HomePhotoAndForecastTest
+          script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.medicinecare.app.TapFeedbackTest,com.medicinecare.app.AdminModeTest,com.medicinecare.app.AlarmDismissalTest,com.medicinecare.app.PhotoViewerTest,com.medicinecare.app.PhotoExportTest,com.medicinecare.app.MedicineManagementTest,com.medicinecare.app.HomePhotoAndForecastTest,com.medicinecare.app.SharedArchiveTest,com.medicinecare.app.SharedArchiveUiTest
       - name: Summarize UI test results
         if: always()
         run: |

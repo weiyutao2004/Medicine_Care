@@ -180,6 +180,8 @@ internal fun MediaFields(draft: MediaDraft, audioAllowed: Boolean = false) {
     }
 }
 
+internal val LocalArchiveAttachments = staticCompositionLocalOf<File?> { null }
+
 @Composable
 internal fun AttachmentGallery(items: List<Attachment>) {
     var preview by rememberSaveable { mutableStateOf<String?>(null) }
@@ -246,19 +248,20 @@ private fun AttachmentPreview(items: List<Attachment>, id: String?, close: () ->
 @Composable
 private fun attachmentBitmap(attachment: Attachment, limit: Int): Bitmap? {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(null, attachment, limit) {
-        value = loadAttachmentBitmap(context, attachment, limit)
+    val directory = LocalArchiveAttachments.current
+    val bitmap by produceState<Bitmap?>(null, attachment, limit, directory) {
+        value = loadAttachmentBitmap(context, attachment, limit, directory)
     }
     return bitmap
 }
 
-internal suspend fun loadAttachmentBitmap(context: Context, attachment: Attachment, limit: Int): Bitmap? =
+internal suspend fun loadAttachmentBitmap(context: Context, attachment: Attachment, limit: Int, directory: File? = null): Bitmap? =
     withContext(Dispatchers.IO) {
         runCatching {
             if (attachment.path == null) {
                 context.resources.openRawResource(R.raw.example_visit_photo).use { BitmapFactory.decodeStream(it) }
             } else {
-                val path = attachment.localFile(context)?.absolutePath ?: return@runCatching null
+                val path = attachment.localFile(context, directory)?.absolutePath ?: return@runCatching null
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, bounds)
                 val options = BitmapFactory.Options().apply { inSampleSize = 1 }
@@ -289,19 +292,20 @@ private fun orientPhoto(bitmap: Bitmap, path: String): Bitmap {
 @Composable
 private fun AudioPreview(attachment: Attachment) {
     val context = LocalContext.current
+    val directory = LocalArchiveAttachments.current
     var player by remember(attachment.id) { mutableStateOf<MediaPlayer?>(null) }
     var error by remember(attachment.id) { mutableStateOf(false) }
     var playing by remember(attachment.id) { mutableStateOf(false) }
     var position by remember(attachment.id) { mutableIntStateOf(0) }
     var duration by remember(attachment.id) { mutableIntStateOf(0) }
-    DisposableEffect(attachment.id) {
+    DisposableEffect(attachment.id, directory) {
         val media = MediaPlayer()
         try {
             if (attachment.path == null) {
                 requireNotNull(context.resources.openRawResourceFd(R.raw.example_visit)).use {
                     media.setDataSource(it.fileDescriptor, it.startOffset, it.length)
                 }
-            } else media.setDataSource(requireNotNull(attachment.localFile(context)).absolutePath)
+            } else media.setDataSource(requireNotNull(attachment.localFile(context, directory)).absolutePath)
             media.setOnPreparedListener {
                 duration = it.duration.coerceAtLeast(0)
                 player = it

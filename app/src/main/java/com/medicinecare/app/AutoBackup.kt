@@ -28,7 +28,7 @@ import java.time.LocalDateTime
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-internal data class AutoBackupArchive(val uri: Uri, val displayName: String)
+internal data class AutoBackupArchive(val uri: Uri, val displayName: String, val sizeBytes: Long?)
 
 internal data class AutoBackupStatus(val lastBackup: String?, val fileCount: Int, val message: String?)
 
@@ -263,13 +263,16 @@ private class BackupDocuments(private val resolver: ContentResolver, private val
 
     fun files(): List<AutoBackupArchive> {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
-        return resolver.query(children, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null, null, null)?.use {
+        return resolver.query(children, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE), null, null, null)?.use {
+            val sizeColumn = it.getColumnIndex(Document.COLUMN_SIZE)
             buildList {
                 while (it.moveToNext()) {
                     val id = it.getString(0) ?: continue
                     val name = it.getString(1) ?: continue
                     if (it.getString(2) != Document.MIME_TYPE_DIR) {
-                        add(AutoBackupArchive(DocumentsContract.buildDocumentUriUsingTree(tree, id), name))
+                        val size = if (sizeColumn < 0 || it.isNull(sizeColumn)) null
+                            else it.getLong(sizeColumn).takeIf { bytes -> bytes >= 0 }
+                        add(AutoBackupArchive(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, size))
                     }
                 }
             }

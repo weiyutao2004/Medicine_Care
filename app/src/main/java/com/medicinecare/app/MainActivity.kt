@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
 internal class CareViewModel(private val application: Application) : AndroidViewModel(application) {
     private val store = CareStore.get(application)
     private val access = AdminAccess(application)
+    val sharedArchives = SharedArchiveRepository(application)
     private var backgroundAt: Long? = null
     val state = store.state
     var sheet by mutableStateOf<Sheet?>(null)
@@ -252,6 +253,11 @@ internal class CareViewModel(private val application: Application) : AndroidView
         task()
     }
 
+    suspend fun exportSharedArchive(uri: android.net.Uri, name: String, password: CharArray) {
+        requireAdmin()
+        sharedArchives.export(uri, name, password, store)
+    }
+
     fun runOperation(task: suspend () -> Unit) {
         viewModelScope.launch {
             try {
@@ -353,6 +359,8 @@ internal sealed interface Sheet {
     data object SortMedicines : Sheet
     data object AdminLogin : Sheet
     data object AdminRecovery : Sheet
+    data object SharedArchives : Sheet
+    data object LogManagement : Sheet
     data class EventForm(val kind: EventKind, val item: CareEvent? = null, val suggestedTitle: String = "") : Sheet
 }
 
@@ -415,7 +423,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                         Tab.TODAY -> TodayPage(state, now, show, model)
                         Tab.RECORD -> RecordPage(model.isAdmin, show)
                         Tab.INVENTORY -> InventoryPage(state, now.toLocalDate(), model.isAdmin, show)
-                        Tab.LOG -> CareLogPage(state, model, show)
+                        Tab.LOG -> CareLogPage(state, model.isAdmin, show)
                         Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
                     }
                     Spacer(Modifier.height(4.dp))
@@ -444,6 +452,8 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             null -> Unit
             Sheet.AdminLogin -> AdminLoginDialog(model, close)
             Sheet.AdminRecovery -> AdminRecoveryDialog(model, close) { notify("管理员口令已重设") }
+            Sheet.SharedArchives -> SharedArchivesDialog(model, close)
+            Sheet.LogManagement -> if (model.isAdmin) LogManagementDialog(state, model, close, show) else Unit
             Sheet.ChooseMedicine, Sheet.BrowseMedicines -> if (open == Sheet.BrowseMedicines || model.isAdmin) CareDialog(
                 if (open == Sheet.ChooseMedicine) "选择要补记的药" else "查看药品", close,
             ) {

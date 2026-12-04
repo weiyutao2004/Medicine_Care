@@ -134,78 +134,14 @@ private fun StockForecastCell(forecast: StockForecast, today: LocalDate) {
 private fun LocalDate.stockDate(today: LocalDate): String =
     if (year == today.year) format(dateLabel) else "${year}年${format(dateLabel)}"
 
-private enum class LogKind(val title: String) {
-    DOSES("服药"), VISITS("就诊"), PICKUPS("配药"), SYMPTOMS("病情"), STOCK("库存"), ADMIN("管理")
-}
-
-private data class LogItem(
-    val at: LocalDateTime,
-    val kind: LogKind,
-    val title: String,
-    val detail: String,
-    val destination: Sheet? = null,
-    val dose: DoseRecord? = null,
-)
-
 @Composable
-internal fun CareLogPage(state: CareState, model: CareViewModel, show: (Sheet) -> Unit) {
-    var filter by rememberSaveable { mutableStateOf<LogKind?>(null) }
-    var limit by rememberSaveable { mutableIntStateOf(30) }
-    val items = remember(state) {
-        buildList {
-            state.doses.values.forEach { record ->
-                val medicine = state.medicine(record.task.medicineId)
-                val amount = record.amount?.let { " · ${it.doseLabel()} ${medicine.unit}" }.orEmpty()
-                add(LogItem(record.actual ?: record.task.scheduled, LogKind.DOSES, medicine.name,
-                    "${record.status.label}$amount", Sheet.MedicineDetail(medicine.id), record))
-            }
-            state.visits.forEach {
-                add(LogItem(it.date.atStartOfDay(), LogKind.VISITS, it.hospital,
-                    listOf(it.department, it.notes).filter(String::isNotBlank).joinToString(" · "), Sheet.VisitDetail(it.id)))
-            }
-            state.pickups.forEach {
-                val time = it.createdAt?.takeIf { created -> created.toLocalDate() == it.date } ?: it.date.atStartOfDay()
-                add(LogItem(time, LogKind.PICKUPS, it.location, "${it.lines.size} 种药品", Sheet.PickupDetail(it.id)))
-            }
-            state.symptoms.forEach {
-                add(LogItem(it.at, LogKind.SYMPTOMS, "病情记录", it.notes.ifBlank { "${it.attachments.size} 个附件" },
-                    Sheet.SymptomDetail(it.id)))
-            }
-            state.stockChanges.forEach {
-                val medicine = state.medicine(it.medicineId)
-                add(LogItem(it.time, LogKind.STOCK, "${medicine.name} · ${it.reason}",
-                    "变动 ${it.delta.label()} ${medicine.unit} · 结余 ${it.balance.label()} ${medicine.unit}",
-                    Sheet.MedicineDetail(medicine.id)))
-            }
-            state.managementChanges.forEach { add(LogItem(it.at, LogKind.ADMIN, it.action, it.detail)) }
-        }.sortedByDescending { it.at }
-    }
-    PageHeader("日志")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = filter == null, onClick = { filter = null; limit = 30 }, label = { Text("全部") })
-        LogKind.entries.forEach { kind ->
-            FilterChip(selected = filter == kind, onClick = { filter = kind; limit = 30 }, label = { Text(kind.title) })
-        }
-    }
-    val visible = items.filter { filter == null || it.kind == filter }
-    if (visible.isEmpty()) Panel { Body("暂无记录") }
-    visible.take(limit).forEach { item ->
-        Panel {
-            Body("${item.kind.title} · ${item.at.toLocalDate()}" +
-                if (item.kind == LogKind.VISITS || item.kind == LogKind.PICKUPS) "" else " ${item.at.toLocalTime().format(hourMinute)}")
-            Title(item.title)
-            if (item.detail.isNotBlank()) Body(item.detail)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item.destination?.let { TextButton(onClick = { show(it) }) { Text("查看详情") } }
-                if (model.isAdmin && item.dose?.status == DoseStatus.TAKEN) {
-                    TextButton(onClick = { show(Sheet.DoseForm(item.dose.task.medicineId, item.dose.task)) }) {
-                        Text("更正服药")
-                    }
-                }
-            }
-        }
-    }
-    if (visible.size > limit) TextButton(onClick = { limit += 30 }) { Text("查看更多记录") }
+internal fun CareLogPage(state: CareState, isAdmin: Boolean, show: (Sheet) -> Unit, showTitle: Boolean = true) {
+    var kind by rememberSaveable { mutableStateOf<LogKind?>(null) }
+    val items = remember(state) { state.logItems() }
+    val visible = remember(items, kind) { items.filter { kind == null || it.kind == kind } }
+    if (showTitle) PageHeader("日志")
+    LogKindChips(kind) { kind = it }
+    LogEntries(visible, isAdmin, show)
 }
 
 @Composable
@@ -218,6 +154,7 @@ internal fun AccessPage(
             Title("当前字号 · ${state.textSize.title}")
             Body(if (state.remindersEnabled) "系统提醒已启用" else "系统提醒已关闭")
         }
+        OutlinedButton(onClick = { show(Sheet.SharedArchives) }) { Text("异地档案") }
         Button(onClick = { show(Sheet.AdminLogin) }, Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
             Text("管理员入口")
         }
@@ -226,6 +163,10 @@ internal fun AccessPage(
     var section by rememberSaveable { mutableStateOf("药品与计划") }
     PageHeader("管理看板")
     OutlinedButton(onClick = model::exitAdmin) { Text("退出管理") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { show(Sheet.SharedArchives) }) { Text("异地档案") }
+        OutlinedButton(onClick = { show(Sheet.LogManagement) }) { Text("日志与存储") }
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("药品与计划", "就医安排", "应用设置").forEach { label ->
             FilterChip(selected = label == section, onClick = { section = label }, label = { Text(label) })
@@ -352,14 +293,14 @@ private fun PasswordInput(label: String, value: String, set: (String) -> Unit) {
 }
 
 @Composable
-internal fun VisitRecordDetail(visit: Visit, close: () -> Unit, show: (Sheet) -> Unit, model: CareViewModel) {
+internal fun VisitRecordDetail(visit: Visit, close: () -> Unit, show: (Sheet) -> Unit, model: CareViewModel? = null) {
     CareDialog("就诊详情", close) {
         Title(visit.hospital)
         Body(listOf(visit.date.toString(), visit.department).filter(String::isNotBlank).joinToString(" · "))
         if (visit.notes.isNotBlank()) Panel { Title("就诊要点"); Body(visit.notes) }
         if (visit.advice.isNotBlank()) Panel { Title("医嘱"); Body(visit.advice) }
         AttachmentGallery(visit.attachments)
-        if (model.isAdmin) {
+        if (model?.isAdmin == true) {
             TextButton(onClick = { show(Sheet.VisitForm(visit)) }) { Text("更正就诊") }
             TextButton(onClick = { show(Sheet.EventForm(EventKind.VISIT, suggestedTitle = "${visit.hospital}复诊")) }) {
                 Text("安排复诊")
@@ -372,7 +313,7 @@ internal fun VisitRecordDetail(visit: Visit, close: () -> Unit, show: (Sheet) ->
 }
 
 @Composable
-internal fun PickupRecordDetail(pickup: Pickup, state: CareState, close: () -> Unit, show: (Sheet) -> Unit, model: CareViewModel) {
+internal fun PickupRecordDetail(pickup: Pickup, state: CareState, close: () -> Unit, show: (Sheet) -> Unit, model: CareViewModel? = null) {
     CareDialog("配药详情", close) {
         Title(pickup.location)
         Body(pickup.date.toString())
@@ -384,7 +325,7 @@ internal fun PickupRecordDetail(pickup: Pickup, state: CareState, close: () -> U
             line.packages?.takeIf { it.bottled || it.directBox || it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
         }
         AttachmentGallery(pickup.attachments)
-        if (model.isAdmin) {
+        if (model?.isAdmin == true) {
             TextButton(onClick = { show(Sheet.PickupForm(item = pickup)) }) { Text("更正配药") }
             DeleteRecordButton("撤销配药并扣回本次入库数量？") {
                 model.saveAdmin("撤销配药记录", { it.deletePickup(pickup.id, LocalDateTime.now()) }, close)
@@ -394,12 +335,12 @@ internal fun PickupRecordDetail(pickup: Pickup, state: CareState, close: () -> U
 }
 
 @Composable
-internal fun SymptomRecordDetail(symptom: Symptom, close: () -> Unit, show: (Sheet) -> Unit, model: CareViewModel) {
+internal fun SymptomRecordDetail(symptom: Symptom, close: () -> Unit, show: (Sheet) -> Unit, model: CareViewModel? = null) {
     CareDialog("病情详情", close) {
         Body("开始时间 · ${symptom.at.toLocalDate()} ${symptom.at.toLocalTime().format(hourMinute)}")
         if (symptom.notes.isNotBlank()) Body(symptom.notes)
         AttachmentGallery(symptom.attachments)
-        if (model.isAdmin) {
+        if (model?.isAdmin == true) {
             TextButton(onClick = { show(Sheet.SymptomForm(symptom)) }) { Text("更正记录") }
             DeleteRecordButton {
                 model.saveAdmin("删除病情记录", { it.copy(symptoms = it.symptoms.filterNot { item -> item.id == symptom.id }) }, close)
@@ -409,11 +350,11 @@ internal fun SymptomRecordDetail(symptom: Symptom, close: () -> Unit, show: (She
 }
 
 @Composable
-internal fun EventRecordDetail(event: CareEvent, close: () -> Unit, show: (Sheet) -> Unit) {
+internal fun EventRecordDetail(event: CareEvent, close: () -> Unit, show: ((Sheet) -> Unit)? = null) {
     CareDialog(event.kind.label, close) {
         Title(event.title)
         Body("${event.at.readable()} · ${event.status.label}")
-        if (!event.finished) Button(onClick = {
+        if (!event.finished && show != null) Button(onClick = {
             show(if (event.kind == EventKind.VISIT) Sheet.VisitForm(event = event) else Sheet.PickupForm(event = event))
         }) { Text(if (event.kind == EventKind.VISIT) "记就诊" else "记配药") }
     }

@@ -69,13 +69,13 @@ internal fun MedicineDetail(
     medicineId: String,
     close: () -> Unit,
     show: (Sheet) -> Unit,
-    model: CareViewModel,
-    notify: (String) -> Unit,
+    model: CareViewModel? = null,
+    notify: (String) -> Unit = {},
     readOnly: Boolean,
 ) {
     val medicine = state.medicine(medicineId)
     val plan = medicine.plan
-    val canManageHistory = model.isAdmin && !readOnly
+    val canManageHistory = model?.isAdmin == true && !readOnly
     val canManageMedicine = canManageHistory && !medicine.deleted
     val records = state.doses.values.filter { it.task.medicineId == medicineId }
         .sortedByDescending { it.actual ?: it.task.scheduled }
@@ -119,14 +119,14 @@ internal fun MedicineDetail(
                             TextButton(onClick = { show(Sheet.MedicineForm(medicine)) }) { Text("编辑药品") }
                             TextButton(onClick = {
                                 val archive = !medicine.archived
-                                model.saveAdmin(if (archive) "归档药品" else "恢复药品", {
+                                model?.saveAdmin(if (archive) "归档药品" else "恢复药品", {
                                     it.saveMedicine(it.medicine(medicineId).copy(archived = archive))
                                 }) { notify(if (archive) "已归档药品" else "已恢复药品") }
                             }) { Text(if (medicine.archived) "恢复药品" else "归档药品") }
                         }
                         if (canManageMedicine && plan != null && !medicine.archived) {
                             TextButton(onClick = {
-                                model.saveAdmin(if (plan.paused) "恢复用药计划" else "暂停用药计划", {
+                                model?.saveAdmin(if (plan.paused) "恢复用药计划" else "暂停用药计划", {
                                     it.saveMedicine(it.medicine(medicineId).copy(plan = plan.copy(paused = !plan.paused)))
                                 }) { notify(if (plan.paused) "已恢复计划" else "已暂停计划") }
                             }) { Text(if (plan.paused) "恢复计划" else "暂停计划") }
@@ -152,7 +152,7 @@ internal fun MedicineDetail(
                             TextButton(onClick = { show(Sheet.DoseForm(medicineId, record.task)) }) {
                                 Text(if (record.status == DoseStatus.TAKEN) "修改记录" else "补记服药")
                             }
-                            TextButton(onClick = { model.saveAdmin("撤销服药记录", { it.undo(record.task.id, LocalDateTime.now()) }) }) { Text("撤销") }
+                            TextButton(onClick = { model?.saveAdmin("撤销服药记录", { it.undo(record.task.id, LocalDateTime.now()) }) }) { Text("撤销") }
                         }
                     }
                 }

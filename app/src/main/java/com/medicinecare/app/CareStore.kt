@@ -3,6 +3,7 @@ package com.medicinecare.app
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import androidx.room.Dao
 import androidx.room.Database
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.contextual
 import java.math.BigDecimal
+import java.io.OutputStream
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -123,6 +125,14 @@ internal class CareStore private constructor(private val context: Context) {
 
     suspend fun exportBackup(uri: Uri) = lock.withLock {
         CareBackup.export(context, uri, read())
+    }
+
+    suspend fun writeBackup(output: OutputStream) = lock.withLock {
+        val snapshot = read()
+        withContext(Dispatchers.IO) {
+            val job = kotlin.coroutines.coroutineContext
+            CareBackup.write(context, output, snapshot, job::ensureActive)
+        }
     }
 
     suspend fun refreshReminders() = lock.withLock {

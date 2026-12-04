@@ -91,7 +91,7 @@ internal fun Field(
 }
 
 @Composable
-private fun DateField(label: String, value: String, change: (String) -> Unit) {
+internal fun DateField(label: String, value: String, change: (String) -> Unit) {
     val context = LocalContext.current
     OutlinedTextField(
         value = value,
@@ -131,7 +131,7 @@ private fun TimeField(label: String, value: String, change: (String) -> Unit) {
 }
 
 @Composable
-private fun Failure(message: String?) {
+internal fun Failure(message: String?) {
     if (message != null) Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
 }
 
