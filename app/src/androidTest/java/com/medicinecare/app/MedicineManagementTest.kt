@@ -2,6 +2,7 @@ package com.medicinecare.app
 
 import android.app.KeyguardManager
 import android.content.Context
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
@@ -218,6 +220,20 @@ class MedicineManagementTest {
             val details = compose.onNodeWithTag("stock-detail-${boxed.id}").fetchSemanticsNode()
             val nextDetails = compose.onNodeWithTag("stock-detail-${first.id}").fetchSemanticsNode()
             assertEquals(true, details.positionInRoot.y < nextDetails.positionInRoot.y)
+
+            tap("排序")
+            val dragHandle = compose.onNodeWithContentDescription("拖动${boxed.name}").performScrollTo()
+            val otherHandle = compose.onNodeWithContentDescription("拖动${first.name}")
+            val dragDistance = otherHandle.fetchSemanticsNode().positionInRoot.y -
+                dragHandle.fetchSemanticsNode().positionInRoot.y
+            dragHandle.performTouchInput { down(center) }
+            Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout().toLong() + 200L)
+            dragHandle.performTouchInput {
+                moveTo(center + Offset(0f, dragDistance))
+                up()
+            }
+            tap("保存排序", scroll = false)
+            compose.waitUntil(15_000) { store.state.value?.medicines?.firstOrNull()?.id == first.id }
         } finally {
             runBlocking { store.update { original } }
             prefs.edit().clear().apply()
