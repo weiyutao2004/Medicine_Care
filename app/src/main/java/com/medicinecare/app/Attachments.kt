@@ -22,18 +22,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -66,7 +61,7 @@ internal fun MediaFields(draft: MediaDraft, audioAllowed: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
-    var preview by remember { mutableStateOf<Attachment?>(null) }
+    var preview by rememberSaveable { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<Attachment?>(null) }
     val recorder = remember { VisitRecorder(context.applicationContext) }
     var startedAt by remember { mutableLongStateOf(0L) }
@@ -165,7 +160,7 @@ internal fun MediaFields(draft: MediaDraft, audioAllowed: Boolean = false) {
     draft.items.forEach { attachment ->
         key(attachment.id) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                TextButton(onClick = { preview = attachment }, enabled = !draft.busy, modifier = Modifier.weight(1f)) {
+                TextButton(onClick = { preview = attachment.id }, enabled = !draft.busy, modifier = Modifier.weight(1f)) {
                     Text(attachment.name)
                 }
                 TextButton(onClick = { renaming = attachment }, enabled = !draft.busy) { Text("改名") }
@@ -175,7 +170,7 @@ internal fun MediaFields(draft: MediaDraft, audioAllowed: Boolean = false) {
             }
         }
     }
-    preview?.let { AttachmentDialog(it) { preview = null } }
+    AttachmentPreview(draft.items, preview) { preview = null }
     renaming?.let { attachment ->
         var name by rememberSaveable(attachment.id) { mutableStateOf(attachment.name) }
         CareDialog("附件改名", { renaming = null }, confirm = {
@@ -187,7 +182,7 @@ internal fun MediaFields(draft: MediaDraft, audioAllowed: Boolean = false) {
 
 @Composable
 internal fun AttachmentGallery(items: List<Attachment>) {
-    var preview by remember { mutableStateOf<Attachment?>(null) }
+    var preview by rememberSaveable { mutableStateOf<String?>(null) }
     items.forEach { attachment ->
         if (attachment.kind == AttachmentKind.PHOTO) {
             val bitmap = attachmentBitmap(attachment, 800)
@@ -195,17 +190,17 @@ internal fun AttachmentGallery(items: List<Attachment>) {
                 Image(
                     bitmap.asImageBitmap(), attachment.name,
                     Modifier.fillMaxWidth().height(150.dp)
-                        .clickable { preview = attachment },
+                        .clickable { preview = attachment.id },
                     contentScale = ContentScale.Fit,
                 )
             }
         }
-        TextButton(onClick = { preview = attachment }) {
+        TextButton(onClick = { preview = attachment.id }) {
             Text(if (attachment.kind == AttachmentKind.PHOTO) "查看照片 · ${attachment.name}"
                 else "播放录音 · ${attachment.name}")
         }
     }
-    preview?.let { AttachmentDialog(it) { preview = null } }
+    AttachmentPreview(items, preview) { preview = null }
 }
 
 @Composable
@@ -235,12 +230,14 @@ private fun copyAttachment(context: Context, uri: Uri, kind: AttachmentKind): At
 }
 
 @Composable
-internal fun AttachmentDialog(attachment: Attachment, close: () -> Unit) {
-    CareDialog(attachment.name, close) {
-        when (attachment.kind) {
-            AttachmentKind.PHOTO -> PhotoPreview(attachment)
-            AttachmentKind.AUDIO -> AudioPreview(attachment)
+private fun AttachmentPreview(items: List<Attachment>, id: String?, close: () -> Unit) {
+    val attachment = items.firstOrNull { it.id == id } ?: return
+    when (attachment.kind) {
+        AttachmentKind.PHOTO -> {
+            val photos = items.filter { it.kind == AttachmentKind.PHOTO }
+            PhotoViewer(photos, photos.indexOf(attachment), close)
         }
+        AttachmentKind.AUDIO -> CareDialog(attachment.name, close) { AudioPreview(attachment) }
     }
 }
 
@@ -248,22 +245,25 @@ internal fun AttachmentDialog(attachment: Attachment, close: () -> Unit) {
 private fun attachmentBitmap(attachment: Attachment, limit: Int): Bitmap? {
     val context = LocalContext.current
     val bitmap by produceState<Bitmap?>(null, attachment, limit) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                if (attachment.path == null) BitmapFactory.decodeResource(context.resources, R.drawable.example_visit_photo)
-                else {
-                    val path = attachment.localFile(context)?.absolutePath ?: return@runCatching null
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(path, bounds)
-                    val options = BitmapFactory.Options().apply { inSampleSize = 1 }
-                    while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize > limit) options.inSampleSize *= 2
-                    BitmapFactory.decodeFile(path, options)?.let { orientPhoto(it, path) }
-                }
-            }.getOrNull()
-        }
+        value = loadAttachmentBitmap(context, attachment, limit)
     }
     return bitmap
 }
+
+internal suspend fun loadAttachmentBitmap(context: Context, attachment: Attachment, limit: Int): Bitmap? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            if (attachment.path == null) BitmapFactory.decodeResource(context.resources, R.drawable.example_visit_photo)
+            else {
+                val path = attachment.localFile(context)?.absolutePath ?: return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                val options = BitmapFactory.Options().apply { inSampleSize = 1 }
+                while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize > limit) options.inSampleSize *= 2
+                BitmapFactory.decodeFile(path, options)?.let { orientPhoto(it, path) }
+            }
+        }.getOrNull()
+    }
 
 private fun orientPhoto(bitmap: Bitmap, path: String): Bitmap {
     val orientation = runCatching {
@@ -281,38 +281,6 @@ private fun orientPhoto(bitmap: Bitmap, path: String): Bitmap {
         else -> return bitmap
     }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-}
-
-@Composable
-private fun PhotoPreview(attachment: Attachment) {
-    val path = attachment.path
-    val preview = attachmentBitmap(attachment, 2048)
-    if (preview == null) Body("正在读取照片，或文件已不可用。")
-    else {
-        var zoom by remember(path) { mutableFloatStateOf(1f) }
-        var pan by remember(path) { mutableStateOf(Offset.Zero) }
-        Body("双指缩放图片")
-        Box(Modifier.fillMaxWidth().height(320.dp).clipToBounds().pointerInput(path) {
-            detectTransformGestures { _, movement, scale, _ ->
-                zoom = (zoom * scale).coerceIn(1f, 4f)
-                val maxX = size.width * (zoom - 1) / 2
-                val maxY = size.height * (zoom - 1) / 2
-                pan = Offset((pan.x + movement.x).coerceIn(-maxX, maxX), (pan.y + movement.y).coerceIn(-maxY, maxY))
-            }
-        }) {
-            Image(
-                bitmap = preview.asImageBitmap(),
-                contentDescription = attachment.name,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom
-                    scaleY = zoom
-                    translationX = pan.x
-                    translationY = pan.y
-                },
-                contentScale = ContentScale.Fit,
-            )
-        }
-    }
 }
 
 @Composable
