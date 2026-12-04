@@ -315,6 +315,7 @@ internal enum class Tab(val title: String, val icon: ImageVector) {
 internal sealed interface Sheet {
     data class MedicineForm(val item: Medicine? = null) : Sheet
     data class MedicineDetail(val id: String) : Sheet
+    data class HomeMedicinePhotos(val id: String) : Sheet
     data class DeleteMedicine(val id: String) : Sheet
     data class DoseForm(val medicineId: String, val task: DoseTask? = null) : Sheet
     data class Inventory(val medicineId: String) : Sheet
@@ -389,7 +390,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                 ) {
                     when (tab) {
                         Tab.TODAY -> TodayPage(state, now, show, model)
-                        Tab.RECORD -> RecordPage(state, show)
+                        Tab.RECORD -> RecordPage(state, now.toLocalDate(), show)
                         Tab.LOG -> CareLogPage(state, model, show)
                         Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
                     }
@@ -451,6 +452,11 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             } else Unit
             is Sheet.MedicineDetail -> if (state.medicines.any { it.id == open.id }) {
                 MedicineDetail(state, open.id, close, show, model, notify)
+            } else Unit
+            is Sheet.HomeMedicinePhotos -> if (!state.homePhotoTouchLocked) {
+                val photos = state.medicines.firstOrNull { it.id == open.id && !it.deleted }
+                    ?.attachments.orEmpty().filter { it.kind == AttachmentKind.PHOTO }
+                if (photos.isNotEmpty()) PhotoViewer(photos, startIndex = 0, close = close)
             } else Unit
             is Sheet.Inventory -> if (model.isAdmin) InventoryEditor(state.medicine(open.medicineId), close) { amount ->
                 model.saveAdmin("盘点药品", { it.countStock(open.medicineId, amount, LocalDateTime.now()) }) {
@@ -582,6 +588,9 @@ private fun TodayPage(
     }
     val next = state.nextTask(now)
     val featured = due?.let { it to it.scheduled } ?: next
+    val openPhotos: ((String) -> Unit)? = if (state.homePhotoTouchLocked) null else { medicineId ->
+        show(Sheet.HomeMedicinePhotos(medicineId))
+    }
 
     Panel(color = forest) {
         Text(if (due == null) "下一次服药" else "现在该吃药", color = Color(0xFFBFDED0), style = MaterialTheme.typography.labelLarge)
@@ -597,7 +606,7 @@ private fun TodayPage(
                 fontWeight = FontWeight.Bold,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                MedicineThumbnail(medicine)
+                MedicineThumbnail(medicine, onClick = openPhotos?.let { action -> { action(medicine.id) } })
                 Text("${medicine.name} · ${task.amount.doseLabel()} ${medicine.unit}", color = Color.White,
                     style = MaterialTheme.typography.titleLarge)
             }
@@ -641,7 +650,8 @@ private fun TodayPage(
         }
         Panel {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                MedicineThumbnail(medicine, Modifier.padding(end = 8.dp))
+                MedicineThumbnail(medicine, Modifier.padding(end = 8.dp),
+                    onClick = openPhotos?.let { action -> { action(medicine.id) } })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Title(medicine.name)
                     Body("${task.scheduled.toLocalTime().format(hourMinute)} · ${task.amount.doseLabel()} ${medicine.unit}")

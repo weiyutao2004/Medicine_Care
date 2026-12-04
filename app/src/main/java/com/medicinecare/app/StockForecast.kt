@@ -1,0 +1,84 @@
+package com.medicinecare.app
+
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.time.LocalTime
+
+internal sealed interface StockForecast {
+    data object UnknownStock : StockForecast
+    data object Empty : StockForecast
+    data object NoSchedule : StockForecast
+    data object EnoughForPlan : StockForecast
+    data object BeyondCalendar : StockForecast
+    data class Ends(val date: LocalDate, val insufficient: Boolean) : StockForecast
+}
+
+internal fun Medicine.forecastStock(today: LocalDate, records: List<DoseRecord>): StockForecast {
+    var remaining = stock ?: return StockForecast.UnknownStock
+    if (remaining.signum() == 0) return StockForecast.Empty
+    val schedule = plan?.takeUnless { it.paused || archived } ?: return StockForecast.NoSchedule
+    val dailyDoses = schedule.times.distinct().sorted().map { time -> time to schedule.amountAt(time) }
+        .filter { (_, amount) -> amount.signum() > 0 }
+    val dailyTotal = dailyDoses.fold(BigDecimal.ZERO) { total, (_, amount) -> total + amount }
+    val weeklyTotal = dailyTotal * BigDecimal(schedule.days.size)
+    val scheduledRecords = records.filterNot { it.manual }
+    val recorded = scheduledRecords.filter { it.task.scheduled.toLocalDate() >= today }
+        .groupBy({ it.task.scheduled.toLocalDate() }, { it.task.scheduled.toLocalTime() })
+    val postponed = scheduledRecords.mapNotNull { record ->
+        val at = record.snoozedUntil?.takeIf { record.status == DoseStatus.SNOOZED } ?: return@mapNotNull null
+        val date = at.toLocalDate().coerceAtLeast(today)
+        val time = if (date == at.toLocalDate()) at.toLocalTime() else LocalTime.MIN
+        date to (time to record.task.amount)
+    }.groupBy({ it.first }, { it.second })
+    var hasDoses = false
+
+    fun consume(date: LocalDate, amount: BigDecimal): StockForecast.Ends? {
+        hasDoses = true
+        if (remaining < amount) return StockForecast.Ends(date, insufficient = true)
+        remaining -= amount
+        return if (remaining.signum() == 0) StockForecast.Ends(date, insufficient = false) else null
+    }
+
+    var firstDay = today.toEpochDay()
+    val lastPlanDay = (schedule.end ?: LocalDate.MAX).toEpochDay()
+    fun consumeRegularDays(through: Long): StockForecast.Ends? {
+        var day = maxOf(firstDay, schedule.start.toEpochDay())
+        val end = minOf(through, lastPlanDay)
+        if (day > end || weeklyTotal.signum() == 0) return null
+
+        // Skip complete weeks but inspect the week that contains the last full dose.
+        val (wholeWeeks, remainder) = remaining.divideAndRemainder(weeklyTotal)
+        val safeWeeks = if (remainder.signum() == 0) wholeWeeks - BigDecimal.ONE else wholeWeeks
+        val skipped = minOf(safeWeeks, BigDecimal((end - day + 1) / 7)).toLong()
+        if (skipped > 0) {
+            hasDoses = true
+            remaining -= weeklyTotal * BigDecimal(skipped)
+            day += skipped * 7
+        }
+        while (day <= end) {
+            val date = LocalDate.ofEpochDay(day)
+            if (schedule.occursOn(date)) {
+                for ((_, amount) in dailyDoses) consume(date, amount)?.let { return it }
+            }
+            day++
+        }
+        return null
+    }
+
+    val specialDates = (recorded.keys + postponed.keys).sorted()
+    for (date in specialDates) {
+        val day = date.toEpochDay()
+        consumeRegularDays(day - 1)?.let { return it }
+        val planned = if (schedule.occursOn(date)) dailyDoses.filterNot { (time, _) -> time in recorded[date].orEmpty() }
+            else emptyList()
+        val doses = (planned + postponed[date].orEmpty()).sortedBy { it.first }
+        for ((_, amount) in doses) consume(date, amount)?.let { return it }
+        firstDay = day + 1
+    }
+    consumeRegularDays(lastPlanDay)?.let { return it }
+    return when {
+        !hasDoses -> StockForecast.NoSchedule
+        schedule.end != null -> StockForecast.EnoughForPlan
+        else -> StockForecast.BeyondCalendar
+    }
+}

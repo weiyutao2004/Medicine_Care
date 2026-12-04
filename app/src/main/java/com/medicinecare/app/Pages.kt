@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.net.toUri
 import androidx.compose.foundation.layout.*
@@ -16,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import java.time.LocalDateTime
 
@@ -267,6 +269,25 @@ internal fun SettingsPage(
         Body("界面也会跟随手机的字体放大设置。")
     }
     Panel {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                value = state.homePhotoTouchLocked,
+                role = Role.Switch,
+                onValueChange = { locked ->
+                    model.saveAdmin(if (locked) "开启防误触模式" else "关闭防误触模式", {
+                        it.copy(homePhotoTouchLocked = locked)
+                    })
+                },
+            ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) { Title("防误触模式") }
+            Switch(checked = state.homePhotoTouchLocked, onCheckedChange = null)
+        }
+        Body("开启后，今天页的药品图片只展示。药品详情中仍可全屏查看照片。")
+    }
+    Panel {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
             Title("系统提醒")
@@ -351,6 +372,7 @@ internal fun SettingsPage(
                                 remindersEnabled = false,
                                 deviceLockEnabled = current.deviceLockEnabled,
                                 textSize = current.textSize,
+                                homePhotoTouchLocked = current.homePhotoTouchLocked,
                                 snoozeMinutes = current.snoozeMinutes,
                             )
                         } else current

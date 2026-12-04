@@ -204,10 +204,12 @@ internal fun AttachmentGallery(items: List<Attachment>) {
 }
 
 @Composable
-internal fun MedicineThumbnail(medicine: Medicine, modifier: Modifier = Modifier) {
+internal fun MedicineThumbnail(medicine: Medicine, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     val photo = medicine.attachments.firstOrNull { it.kind == AttachmentKind.PHOTO } ?: return
     val bitmap = attachmentBitmap(photo, 320) ?: return
-    Image(bitmap.asImageBitmap(), "${medicine.name}照片", modifier.size(74.dp), contentScale = ContentScale.Fit)
+    val thumbnail = modifier.size(74.dp)
+    Image(bitmap.asImageBitmap(), "${medicine.name}照片", if (onClick == null) thumbnail else
+        thumbnail.clickable(onClickLabel = "全屏查看照片", onClick = onClick), contentScale = ContentScale.Fit)
 }
 
 private fun copyAttachment(context: Context, uri: Uri, kind: AttachmentKind): Attachment {

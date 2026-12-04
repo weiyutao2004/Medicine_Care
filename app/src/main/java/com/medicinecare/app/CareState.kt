@@ -184,6 +184,7 @@ internal data class CareState(
     val symptoms: List<Symptom> = emptyList(),
     val managementChanges: List<ManagementChange> = emptyList(),
     val textSize: TextSize = TextSize.LARGE,
+    val homePhotoTouchLocked: Boolean = false,
 ) {
     val lowStock: List<Medicine> get() = medicines.filter {
         !it.archived && it.stock != null && it.threshold != null && it.stock <= it.threshold

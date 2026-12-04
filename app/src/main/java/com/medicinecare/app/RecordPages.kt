@@ -20,10 +20,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 @Composable
-internal fun RecordPage(state: CareState, show: (Sheet) -> Unit) {
+internal fun RecordPage(state: CareState, today: LocalDate, show: (Sheet) -> Unit) {
     PageHeader("记一笔")
     val actions = listOf(
         "补记服药" to Sheet.ChooseMedicine,
@@ -36,33 +37,38 @@ internal fun RecordPage(state: CareState, show: (Sheet) -> Unit) {
             Text(label, style = MaterialTheme.typography.titleLarge)
         }
     }
-    StockTable(state)
+    StockTable(state, today)
 }
 
 @Composable
-private fun StockTable(state: CareState) {
+private fun StockTable(state: CareState, today: LocalDate) {
     val medicines = state.medicines.filterNot { it.archived }
+    val forecasts = remember(medicines, state.doses, today) {
+        val records = state.doses.values.groupBy { it.task.medicineId }
+        medicines.associate { it.id to it.forecastStock(today, records[it.id].orEmpty()) }
+    }
     Section("药品库存")
     Panel {
         if (medicines.isEmpty()) {
             Body("暂无药品库存")
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("药品", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                Text("当前库存", Modifier.weight(1.35f), style = MaterialTheme.typography.titleSmall)
+                Text("当前库存", Modifier.weight(1.15f), style = MaterialTheme.typography.titleSmall)
+                Text("预计用完", Modifier.weight(1.15f), style = MaterialTheme.typography.titleSmall)
             }
             val lowStockIds = state.lowStock.map { it.id }.toSet()
             medicines.forEach { medicine ->
                 HorizontalDivider()
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(Modifier.weight(1f)) {
                         Title(medicine.name)
                         if (medicine.id in lowStockIds) Body("库存偏低", amber)
                     }
-                    Column(Modifier.weight(1.35f)) {
+                    Column(Modifier.weight(1.15f)) {
                         val amount = medicine.stock
                         if (amount == null) Body("库存待登记")
                         else {
@@ -72,8 +78,29 @@ private fun StockTable(state: CareState) {
                             }
                         }
                     }
+                    Column(Modifier.weight(1.15f)) {
+                        StockForecastCell(forecasts.getValue(medicine.id), today)
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StockForecastCell(forecast: StockForecast, today: LocalDate) {
+    when (forecast) {
+        StockForecast.UnknownStock -> Body("待登记库存")
+        StockForecast.Empty -> Title("已用完")
+        StockForecast.NoSchedule -> Body("无待服计划")
+        StockForecast.EnoughForPlan -> Body("疗程内够用")
+        StockForecast.BeyondCalendar -> Body("预计长期够用")
+        is StockForecast.Ends -> {
+            val days = forecast.date.toEpochDay() - today.toEpochDay() + if (forecast.insufficient) 0 else 1
+            val monthDay = forecast.date.format(dateLabel)
+            val date = if (forecast.date.year == today.year) monthDay else "${forecast.date.year}年$monthDay"
+            Title(if (days == 0L) "不足 1 天" else "约 $days 天")
+            Body(if (forecast.insufficient) "${date}起不足一剂" else "${date}用完")
         }
     }
 }
