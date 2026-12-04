@@ -3,9 +3,11 @@ package com.medicinecare.app
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -57,7 +59,7 @@ class TapFeedbackTest {
         tap("补记服药")
         visible("选择要补记的药")
         tap(medicine.name)
-        visible("补记服药")
+        dialogTitle("补记服药")
         tap("取消")
 
         tap("记就诊")
@@ -73,7 +75,7 @@ class TapFeedbackTest {
         tap("取消")
 
         tap("记不舒服")
-        visible("记不舒服")
+        dialogTitle("记不舒服")
         tap("保存")
         visible("请写下感受，或添加照片、录音。")
         tap("取消")
@@ -122,6 +124,9 @@ class TapFeedbackTest {
         compose.waitUntil(15_000) {
             store.state.value?.medicine(medicine.id)?.stock?.compareTo(BigDecimal("11.5")) == 0
         }
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText("配药详情").fetchSemanticsNodes().isNotEmpty()
+        }
         visible("配药详情")
         visible("测试药房")
         assertEquals(1, store.state.value?.pickups?.size)
@@ -139,4 +144,7 @@ class TapFeedbackTest {
     }
 
     private fun visible(label: String) = compose.onNodeWithText(label).assertIsDisplayed()
+
+    private fun dialogTitle(label: String) =
+        compose.onNode(hasText(label) and hasAnyAncestor(isDialog())).assertIsDisplayed()
 }

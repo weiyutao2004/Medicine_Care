@@ -58,6 +58,30 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none
           script: ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.medicinecare.app.TapFeedbackTest,com.medicinecare.app.AdminModeTest
+      - name: Summarize UI test results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          reports = Path('app/build/outputs/androidTest-results/connected').rglob('TEST-*.xml')
+          cases = [case for report in reports for case in ElementTree.parse(report).iter('testcase')]
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              for case in cases:
+                  name = case.attrib['name']
+                  failure = case.find('failure')
+                  skipped = case.find('skipped') is not None
+                  status = 'Failed' if failure is not None else 'Skipped' if skipped else 'Passed'
+                  print(f'- {status} `{name}`', file=summary)
+                  if failure is not None:
+                      message = failure.get('message') or (failure.text or '').split('\n')[0]
+                      message = message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                      print(f'::error::{name} {message}')
+              if not cases:
+                  print('No Android UI test reports were generated.', file=summary)
+          PY
       - name: Save UI test report
         if: always()
         uses: actions/upload-artifact@v6
