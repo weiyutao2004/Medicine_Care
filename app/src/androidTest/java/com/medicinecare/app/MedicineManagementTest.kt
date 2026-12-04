@@ -192,7 +192,8 @@ class MedicineManagementTest {
             tap("服药记录")
             compose.onNodeWithText("暂无服药记录").assertIsDisplayed()
             tap("库存流水")
-            compose.onNodeWithText("2 盒 · 散装约 3 片").performScrollTo().assertIsDisplayed()
+            compose.onNode(hasText("2 盒 · 散装约 3 片") and hasAnyAncestor(isDialog()))
+                .performScrollTo().assertIsDisplayed()
             tap("关闭", scroll = false)
 
             tab("SETTINGS")
