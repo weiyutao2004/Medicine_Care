@@ -63,7 +63,7 @@ class TapFeedbackTest {
         addPlan(EventKind.VISIT, "测试复诊计划")
         addPlan(EventKind.PICKUP, "测试配药计划")
 
-        tap("记就诊")
+        tap("记就诊", scroll = true)
         visible("新增就诊")
         tap("保存")
         visible("请填写医院及有效的就诊日期。")
@@ -73,13 +73,13 @@ class TapFeedbackTest {
         visible("测试诊所")
         tap("关闭")
 
-        tap("记配药")
+        tap("记配药", scroll = true)
         visible("登记配药入库")
         tap("确认入库")
         visible("请填写配药地点及有效的日期。")
         tap("取消")
 
-        tap("记不舒服")
+        tap("记不舒服", scroll = true)
         dialogTitle("记不舒服")
         tap("保存")
         visible("请写下感受，或添加照片、录音。")
@@ -91,7 +91,7 @@ class TapFeedbackTest {
         visible("暂无记录")
         tap("全部")
         compose.onNodeWithText("全部").assertIsSelected()
-        visible("测试诊所")
+        compose.onNodeWithText("测试诊所").performScrollTo().assertIsDisplayed()
         tab("SETTINGS")
         tap("管理员入口")
         compose.onAllNodesWithText("管理员口令", substring = true).onFirst().assertExists()
@@ -104,8 +104,11 @@ class TapFeedbackTest {
         tap("库存流水")
         compose.onNodeWithText("库存流水").assertIsSelected()
         tap("关闭")
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText("已添加", substring = true).fetchSemanticsNodes().isEmpty()
+        }
         compose.onAllNodesWithText("查看安排").onFirst().performScrollTo().performTouchInput { click() }
-        compose.onNode(hasText("测试复诊计划") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNode(hasText("测试复诊计划") and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("取消此安排").assertDoesNotExist()
         compose.onNodeWithText("保存").assertDoesNotExist()
     }
