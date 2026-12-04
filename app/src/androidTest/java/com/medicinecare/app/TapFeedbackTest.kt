@@ -60,6 +60,7 @@ class TapFeedbackTest {
     fun tabsAndRecordButtonsOpenTheExpectedScreens() {
         tab("RECORD")
         compose.onNodeWithText("补记服药").assertDoesNotExist()
+        compose.onNodeWithText("药品库存").assertDoesNotExist()
         addPlan(EventKind.VISIT, "测试复诊计划")
         addPlan(EventKind.PICKUP, "测试配药计划")
 
@@ -147,6 +148,7 @@ class TapFeedbackTest {
         visible("配药间隔 · 30 天")
         assertEquals(1, store.state.value?.pickups?.size)
         tap("关闭")
+        tab("INVENTORY")
         compose.onNodeWithText("11.5 片").performScrollTo().assertIsDisplayed()
         val today = LocalDate.now()
         val next = today.plusDays(30)

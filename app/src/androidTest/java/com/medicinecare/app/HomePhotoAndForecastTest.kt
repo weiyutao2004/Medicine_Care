@@ -51,7 +51,7 @@ class HomePhotoAndForecastTest {
             compose.onNodeWithTag("photo-viewer").assertIsDisplayed()
             compose.onNodeWithContentDescription("返回记录").performTouchInput { click() }
 
-            tab("RECORD")
+            tab("INVENTORY")
             compose.onNodeWithText("约 2 天").performScrollTo().assertIsDisplayed()
             val tomorrow = now.toLocalDate().plusDays(1)
             val date = (if (tomorrow.year == now.year) "" else "${tomorrow.year}年") + tomorrow.format(dateLabel)

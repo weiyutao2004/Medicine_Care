@@ -84,6 +84,34 @@ class PackagedStockTest {
     }
 
     @Test
+    fun blisterlessBoxOpensOnlyWhenNeededAndCountingClearsTheLooseEstimate() {
+        val packaging = Packaging(unitsPerBox = 20)
+        val boxed = medicine.copy(packaging = packaging, stock = null, sealed = SealedStock())
+        val estimated = StockCount(SealedStock(boxes = 2), BigDecimal("3"), looseEstimated = true)
+        val state = CareState(medicines = listOf(boxed)).countStock(boxed.id, estimated, now)
+        assertEquals("2 盒 · 散装约 3 片", state.medicine(boxed.id).countedStock().label(boxed.unit))
+        assertEquals("43", state.medicine(boxed.id).stock?.label())
+        assertFalse(state.medicine(boxed.id).canUsePackaging(Packaging(unitsPerBox = 10)))
+        assertEquals(2L, state.take(task, BigDecimal("2"), now, now).medicine(boxed.id).sealed.boxes)
+
+        val opened = state.take(task, BigDecimal("4"), now, now)
+        assertEquals("1 盒 · 散装约 19 片", opened.medicine(boxed.id).countedStock().label(boxed.unit))
+        assertEquals("39", opened.medicine(boxed.id).stock?.label())
+        val pickedUp = StockCount(SealedStock(boxes = 1), directBox = true)
+        val pickup = Pickup(date = now.toLocalDate(), location = "药房",
+            lines = listOf(PickupLine(boxed.id, pickedUp.total(packaging), pickedUp)))
+        val received = opened.receive(pickup, now)
+        assertEquals("2 盒 · 散装约 19 片", received.medicine(boxed.id).countedStock().label(boxed.unit))
+        val counted = received.countStock(boxed.id, StockCount(SealedStock(boxes = 2), BigDecimal("19")), now)
+        assertFalse(counted.medicine(boxed.id).looseEstimated)
+        assertEquals("59", counted.medicine(boxed.id).stock?.label())
+        assertEquals("2 盒 · 散装 19 片", counted.stockChanges.last().packages?.label(boxed.unit))
+        assertEquals("1 盒 · 散装 0 片", counted.pickups.single().lines.single().packages?.label(boxed.unit))
+        val reloaded = careJson.decodeFromString(CareState.serializer(), careJson.encodeToString(CareState.serializer(), counted))
+        assertEquals(counted, reloaded)
+    }
+
+    @Test
     fun parsesCommonFractionsWithoutRounding() {
         assertEquals("0.5", parseQuantity("1/2")?.label())
         assertEquals("0.25", parseQuantity("1／4")?.label())

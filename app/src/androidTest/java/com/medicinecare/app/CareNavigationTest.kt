@@ -16,7 +16,7 @@ class CareNavigationTest {
         compose.waitUntil(15_000) {
             compose.onAllNodesWithTag("page-TODAY").fetchSemanticsNodes().isNotEmpty()
         }
-        val destinations = listOf("RECORD", "LOG", "SETTINGS", "TODAY", "LOG", "RECORD")
+        val destinations = listOf("RECORD", "INVENTORY", "LOG", "SETTINGS", "TODAY", "INVENTORY", "RECORD")
         destinations.forEach { tab ->
             compose.onNodeWithTag("tab-$tab").performClick()
             compose.onNodeWithTag("page-$tab").assertIsDisplayed()

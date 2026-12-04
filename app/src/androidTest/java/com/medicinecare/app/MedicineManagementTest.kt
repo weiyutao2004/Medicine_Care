@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -52,7 +53,7 @@ class MedicineManagementTest {
             }
             compose.onNodeWithText("跳过").assertDoesNotExist()
             compose.onNodeWithText("稍后提醒").performScrollTo().assertIsDisplayed()
-            tab("RECORD")
+            tab("INVENTORY")
             compose.onNodeWithText("18.5 片").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("1 盒 · 1 板 · 散装 1/2 片").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("删除药品").assertDoesNotExist()
@@ -79,7 +80,7 @@ class MedicineManagementTest {
             compose.waitUntil(10_000) { store.state.value?.medicine(medication.id)?.deleted == true }
             compose.onNodeWithText(medication.name).assertDoesNotExist()
 
-            tab("RECORD")
+            tab("INVENTORY")
             compose.onNodeWithText(medication.name).assertDoesNotExist()
             compose.onNodeWithText("暂无药品库存").performScrollTo().assertIsDisplayed()
             tab("LOG")
@@ -123,8 +124,9 @@ class MedicineManagementTest {
                 compose.onAllNodesWithText("当前库存").fetchSemanticsNodes().isNotEmpty()
             }
             tap("关闭", scroll = false)
-            tab("RECORD")
+            tab("INVENTORY")
             compose.onNodeWithText("2 瓶 · 散装 3 粒").performScrollTo().assertIsDisplayed()
+            tab("RECORD")
             tap("记配药")
             inputs[1].performTextInput("测试药房")
             compose.onNode(hasText("瓶装测试药") and hasClickAction() and hasAnyAncestor(isDialog()))
@@ -136,6 +138,86 @@ class MedicineManagementTest {
             tap("确认入库", scroll = false)
             compose.waitUntil(15_000) { store.state.value?.medicines?.singleOrNull()?.stock?.label() == "95" }
             assertEquals(3L, store.state.value?.medicines?.singleOrNull()?.sealed?.bottles)
+        } finally {
+            runBlocking { store.update { original } }
+            prefs.edit().clear().apply()
+        }
+    }
+
+    @Test
+    fun inventorySharesMedicineDetailsAndCanClearEstimatesAndReorder() {
+        val context = compose.activity
+        assumeFalse(context.getSystemService(KeyguardManager::class.java).isDeviceSecure)
+        assumeFalse(AdminAccess(context).configured)
+        val prefs = context.getSharedPreferences("administrator", Context.MODE_PRIVATE)
+        val store = CareStore.get(context)
+        val original = runBlocking { store.load() }
+        check(original.attachments().isEmpty()) { "Run this test on an installation without personal attachments." }
+        val first = Medicine(name = "散装测试药", unit = "粒", stock = BigDecimal.ONE)
+        val warning = "散装数量为估算，预计用完时间是估计值"
+        try {
+            runBlocking { store.update { CareState(medicines = listOf(first), remindersEnabled = false) } }
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("page-TODAY").fetchSemanticsNodes().isNotEmpty() }
+            enterAdmin()
+            tap("添加药品")
+            val inputs = compose.onAllNodes(hasSetTextAction())
+            inputs[0].performTextInput("无板盒装测试药")
+            tap("按板统计")
+            compose.onNodeWithText("每盒有几板（选填）").assertDoesNotExist()
+            inputs[2].performScrollTo().performTextInput("20")
+            inputs[3].performScrollTo().performTextInput("2")
+            inputs[4].performScrollTo().performTextInput("3")
+            tap("模糊统计")
+            tap("保存", scroll = false)
+            compose.waitUntil(15_000) { store.state.value?.medicines?.lastOrNull()?.looseEstimated == true }
+            val boxed = store.state.value!!.medicines.last()
+            assertEquals("43", boxed.stock?.label())
+            compose.waitUntil(15_000) { compose.onAllNodesWithText("计划与库存").fetchSemanticsNodes().isNotEmpty() }
+            tap("关闭", scroll = false)
+            tap("退出管理")
+            tab("INVENTORY")
+            compose.onNodeWithText(warning).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("2 盒 · 散装约 3 片").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("排序").assertDoesNotExist()
+            fun openDetails() {
+                compose.onNodeWithTag("stock-detail-${boxed.id}").performScrollTo().performTouchInput { click() }
+            }
+            openDetails()
+            compose.onNodeWithText("计划与库存").assertIsDisplayed()
+            compose.onNodeWithText("配药入库").assertDoesNotExist()
+            compose.onNodeWithText("编辑药品").assertDoesNotExist()
+            compose.onNodeWithText("盘点").assertDoesNotExist()
+            tap("服药记录")
+            compose.onNodeWithText("暂无服药记录").assertIsDisplayed()
+            tap("库存流水")
+            compose.onNodeWithText("2 盒 · 散装约 3 片").performScrollTo().assertIsDisplayed()
+            tap("关闭", scroll = false)
+
+            tab("SETTINGS")
+            tap("管理员入口")
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput("135790")
+            tap("进入管理", scroll = false)
+            compose.waitUntil(45_000) { compose.onAllNodesWithText("药品与计划").fetchSemanticsNodes().isNotEmpty() }
+            tab("INVENTORY")
+            openDetails()
+            compose.onNodeWithText("编辑药品").performScrollTo().assertIsDisplayed()
+            tap("盘点")
+            compose.onNodeWithText("模糊统计").performScrollTo().assertIsSelected()
+            tap("模糊统计")
+            tap("保存", scroll = false)
+            compose.waitUntil(15_000) { store.state.value?.medicine(boxed.id)?.looseEstimated == false }
+            compose.waitUntil(15_000) { compose.onAllNodesWithText("计划与库存").fetchSemanticsNodes().isNotEmpty() }
+            tap("关闭", scroll = false)
+            compose.onNodeWithText(warning).assertDoesNotExist()
+            tap("排序")
+            compose.onNode(hasText("上移") and hasAnyAncestor(hasTestTag("sort-medicine-${boxed.id}")))
+                .performScrollTo().performTouchInput { click() }
+            tap("保存排序", scroll = false)
+            compose.waitUntil(15_000) { store.state.value?.medicines?.firstOrNull()?.id == boxed.id }
+            compose.waitUntil(15_000) { compose.onAllNodesWithText("药品排序").fetchSemanticsNodes().isEmpty() }
+            val details = compose.onNodeWithTag("stock-detail-${boxed.id}").fetchSemanticsNode()
+            val nextDetails = compose.onNodeWithTag("stock-detail-${first.id}").fetchSemanticsNode()
+            assertEquals(true, details.positionInRoot.y < nextDetails.positionInRoot.y)
         } finally {
             runBlocking { store.update { original } }
             prefs.edit().clear().apply()

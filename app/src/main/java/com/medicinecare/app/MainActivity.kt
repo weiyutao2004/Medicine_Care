@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -329,13 +330,14 @@ internal val careColors = lightColorScheme(
 internal enum class Tab(val title: String, val icon: ImageVector) {
     TODAY("今天", Icons.Default.Home),
     RECORD("记一笔", Icons.Default.Favorite),
+    INVENTORY("库存", Icons.Default.ShoppingCart),
     LOG("日志", Icons.Default.DateRange),
     SETTINGS("设置", Icons.Default.Settings),
 }
 
 internal sealed interface Sheet {
     data class MedicineForm(val item: Medicine? = null) : Sheet
-    data class MedicineDetail(val id: String) : Sheet
+    data class MedicineDetail(val id: String, val readOnly: Boolean = false) : Sheet
     data class HomeMedicinePhotos(val id: String) : Sheet
     data class DeleteMedicine(val id: String) : Sheet
     data class DoseForm(val medicineId: String, val task: DoseTask? = null) : Sheet
@@ -348,6 +350,7 @@ internal sealed interface Sheet {
     data class SymptomDetail(val id: String) : Sheet
     data object ChooseMedicine : Sheet
     data object BrowseMedicines : Sheet
+    data object SortMedicines : Sheet
     data object AdminLogin : Sheet
     data object AdminRecovery : Sheet
     data class EventForm(val kind: EventKind, val item: CareEvent? = null, val suggestedTitle: String = "") : Sheet
@@ -410,7 +413,8 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                 ) {
                     when (tab) {
                         Tab.TODAY -> TodayPage(state, now, show, model)
-                        Tab.RECORD -> RecordPage(state, now.toLocalDate(), model.isAdmin, show)
+                        Tab.RECORD -> RecordPage(model.isAdmin, show)
+                        Tab.INVENTORY -> InventoryPage(state, now.toLocalDate(), model.isAdmin, show)
                         Tab.LOG -> CareLogPage(state, model, show)
                         Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
                     }
@@ -456,7 +460,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                     val edited = if (open.item == null) medicine else {
                         val current = previous.medicine(medicine.id)
                         require(current.canUsePackaging(medicine.packaging)) { PACKAGING_CHANGE_REQUIRES_COUNT }
-                        medicine.copy(stock = current.stock, sealed = current.sealed)
+                        medicine.copy(stock = current.stock, sealed = current.sealed, looseEstimated = current.looseEstimated)
                     }
                     val saved = previous.saveMedicine(edited)
                     if (initialStock == null) saved else saved.countStock(medicine.id, initialStock, LocalDateTime.now())
@@ -476,7 +480,12 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                 }
             } else Unit
             is Sheet.MedicineDetail -> if (state.medicines.any { it.id == open.id }) {
-                MedicineDetail(state, open.id, close, show, model, notify)
+                MedicineDetail(state, open.id, close, show, model, notify, open.readOnly)
+            } else Unit
+            Sheet.SortMedicines -> if (model.isAdmin) MedicineOrderDialog(state.medicines.filterNot { it.deleted }, close) { order ->
+                model.saveAdmin("调整药品顺序", { it.reorderMedicines(order) }) {
+                    if (model.sheet == open) close()
+                }
             } else Unit
             is Sheet.HomeMedicinePhotos -> if (!state.homePhotoTouchLocked) {
                 val photos = state.medicines.firstOrNull { it.id == open.id && !it.deleted }

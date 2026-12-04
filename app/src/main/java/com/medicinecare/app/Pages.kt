@@ -71,10 +71,12 @@ internal fun MedicineDetail(
     show: (Sheet) -> Unit,
     model: CareViewModel,
     notify: (String) -> Unit,
+    readOnly: Boolean,
 ) {
     val medicine = state.medicine(medicineId)
     val plan = medicine.plan
-    val canManageMedicine = model.isAdmin && !medicine.deleted
+    val canManageHistory = model.isAdmin && !readOnly
+    val canManageMedicine = canManageHistory && !medicine.deleted
     val records = state.doses.values.filter { it.task.medicineId == medicineId }
         .sortedByDescending { it.actual ?: it.task.scheduled }
     val changes = state.stockChanges.filter { it.medicineId == medicineId }.asReversed()
@@ -96,7 +98,9 @@ internal fun MedicineDetail(
                     medicine.threshold?.let { Body("低库存阈值 · ${it.label()} ${medicine.unit}") }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (canManageMedicine) TextButton(onClick = { show(Sheet.Inventory(medicineId)) }) { Text("盘点") }
-                        if (!medicine.archived) TextButton(onClick = { show(Sheet.PickupForm(medicineId = medicineId)) }) { Text("配药入库") }
+                        if (!readOnly && !medicine.archived) {
+                            TextButton(onClick = { show(Sheet.PickupForm(medicineId = medicineId)) }) { Text("配药入库") }
+                        }
                     }
                 }
                 Panel {
@@ -144,7 +148,7 @@ internal fun MedicineDetail(
                         if (!record.manual) Body("计划 · ${record.task.scheduled.readable()}")
                         record.actual?.let { Body("实际 · ${it.readable()} · ${record.amount?.doseLabel()} ${medicine.unit}") }
                         record.snoozedUntil?.let { Body("延后至 ${it.readable()}") }
-                        if (model.isAdmin) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (canManageHistory) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = { show(Sheet.DoseForm(medicineId, record.task)) }) {
                                 Text(if (record.status == DoseStatus.TAKEN) "修改记录" else "补记服药")
                             }
@@ -229,7 +233,7 @@ internal fun CarePage(state: CareState, show: (Sheet) -> Unit) {
                     pickup.lines.forEach { line ->
                         val medicine = state.medicine(line.medicineId)
                         Body("${medicine.name} · 入库 ${line.amount.label()} ${medicine.unit}")
-                        line.packages?.takeIf { it.bottled || it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
+                        line.packages?.takeIf { it.bottled || it.directBox || it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
                     }
                     TextButton(onClick = { show(Sheet.PickupDetail(pickup.id)) }) { Text("查看配药") }
                 }

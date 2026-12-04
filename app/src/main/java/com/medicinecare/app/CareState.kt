@@ -50,16 +50,19 @@ internal data class Medicine(
     val attachments: List<Attachment> = emptyList(),
     val archived: Boolean = false,
     val deleted: Boolean = false,
+    val looseEstimated: Boolean = false,
 ) {
     init { require(!deleted || archived) }
 
     val loose: BigDecimal? get() = stock?.minus(packaging.total(sealed))
     fun stockLabel(): String = stock?.let {
-        if (!packaging.hasPackages) "${it.label()} $unit"
-        else "${countedStock().label(unit)}（合计 ${it.label()} $unit）"
+        val estimate = if (looseEstimated) "约 " else ""
+        if (!packaging.hasPackages) "$estimate${it.label()} $unit"
+        else "${countedStock().label(unit)}（合计 $estimate${it.label()} $unit）"
     } ?: "库存待登记"
 
-    fun countedStock() = StockCount(sealed, loose ?: BigDecimal.ZERO, bottled = packaging.isBottle)
+    fun countedStock() = StockCount(sealed, loose ?: BigDecimal.ZERO, bottled = packaging.isBottle,
+        directBox = packaging.unitsPerBox != null, looseEstimated = looseEstimated)
 
     fun canUsePackaging(replacement: Packaging): Boolean = replacement == packaging || sealed == SealedStock()
 }
@@ -259,6 +262,12 @@ internal data class CareState(
         return copy(medicines = medicines.replaceOrAppend(medicine) { it.id })
     }
 
+    fun reorderMedicines(order: List<String>): CareState {
+        val byId = medicines.filterNot(Medicine::deleted).associateBy(Medicine::id)
+        val sorted = (order + byId.keys).distinct().mapNotNull(byId::get).iterator()
+        return copy(medicines = medicines.map { if (it.deleted) it else sorted.next() })
+    }
+
     fun deleteMedicine(medicineId: String): CareState {
         val medicine = medicines.firstOrNull { it.id == medicineId && !it.deleted } ?: return this
         val hasHistory = doses.values.any { it.task.medicineId == medicineId } ||
@@ -321,7 +330,8 @@ internal data class CareState(
     fun countStock(medicineId: String, count: StockCount, now: LocalDateTime): CareState {
         val medicine = medicine(medicineId)
         val balance = count.total(medicine.packaging)
-        return changeStock(medicineId, balance - (medicine.stock ?: BigDecimal.ZERO), "盘点", now, count.sealed)
+        return changeStock(medicineId, balance - (medicine.stock ?: BigDecimal.ZERO), "盘点", now,
+            count.sealed, count.looseEstimated)
     }
 
     fun receive(pickup: Pickup, now: LocalDateTime): CareState {
@@ -382,12 +392,13 @@ internal data class CareState(
         reason: String,
         time: LocalDateTime,
         sealedStock: SealedStock? = null,
+        looseEstimated: Boolean? = null,
     ): CareState {
         val medicine = medicine(medicineId)
         val balance = (medicine.stock ?: BigDecimal.ZERO) + delta
         require(balance.signum() >= 0) { "库存不足，请先盘点或登记入库。" }
         val sealed = sealedStock ?: medicine.packaging.keepSealed(medicine.sealed, balance)
-        val updated = medicine.copy(stock = balance, sealed = sealed)
+        val updated = medicine.copy(stock = balance, sealed = sealed, looseEstimated = looseEstimated ?: medicine.looseEstimated)
         return copy(
             medicines = medicines.replaceOrAppend(updated) { it.id },
             stockChanges = stockChanges + StockChange(medicineId, delta, reason, time, balance,

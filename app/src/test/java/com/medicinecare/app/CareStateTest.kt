@@ -108,4 +108,19 @@ class CareStateTest {
         assertTrue(initial.doses.isEmpty())
         assertEquals("3", initial.medicine(medicine.id).stock?.label())
     }
+
+    @Test
+    fun customMedicineOrderPreservesHistoryAndPutsNewMedicineAtTheEnd() {
+        val second = Medicine(name = "第二种药", unit = "粒")
+        val deleted = Medicine(name = "已删除药品", unit = "片", archived = true, deleted = true)
+        val state = initial.copy(medicines = initial.medicines + listOf(deleted, second))
+        val reordered = state.reorderMedicines(listOf(deleted.id, second.id, "missing", second.id))
+        assertEquals(listOf(second.id, deleted.id, medicine.id), reordered.medicines.map { it.id })
+        assertEquals(state.stockChanges, reordered.stockChanges)
+        assertEquals(state.tasksOn(day), reordered.tasksOn(day))
+        val added = Medicine(name = "新药", unit = "粒")
+        val withNew = reordered.saveMedicine(added)
+        val restored = careJson.decodeFromString(CareState.serializer(), careJson.encodeToString(CareState.serializer(), withNew))
+        assertEquals(listOf(second.id, deleted.id, medicine.id, added.id), restored.medicines.map { it.id })
+    }
 }

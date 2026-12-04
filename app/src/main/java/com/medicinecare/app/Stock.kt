@@ -14,21 +14,26 @@ internal data class Packaging(
     val unitsPerBlister: Int? = null,
     val blistersPerBox: Int? = null,
     val unitsPerBottle: Int? = null,
+    val unitsPerBox: Int? = null,
 ) {
     init {
         require(unitsPerBlister == null || unitsPerBlister in 1..10_000)
         require(blistersPerBox == null || (unitsPerBlister != null && blistersPerBox in 1..10_000))
         require(unitsPerBottle == null || (unitsPerBottle in 1..10_000 && unitsPerBlister == null && blistersPerBox == null))
+        require(unitsPerBox == null || (unitsPerBox in 1..10_000 && unitsPerBottle == null &&
+            unitsPerBlister == null && blistersPerBox == null))
     }
 
     val isBottle: Boolean get() = unitsPerBottle != null
-    val hasPackages: Boolean get() = unitsPerBlister != null || isBottle
+    val hasBoxes: Boolean get() = blistersPerBox != null || unitsPerBox != null
+    val hasPackages: Boolean get() = unitsPerBlister != null || isBottle || hasBoxes
 
     fun total(sealed: SealedStock): BigDecimal {
-        require(blistersPerBox != null || sealed.boxes == 0L)
+        require(hasBoxes || sealed.boxes == 0L)
         require(unitsPerBlister != null || sealed.blisters == 0L)
         require(isBottle || sealed.bottles == 0L)
         if (unitsPerBottle != null) return BigDecimal.valueOf(sealed.bottles) * BigDecimal(unitsPerBottle)
+        if (unitsPerBox != null) return BigDecimal.valueOf(sealed.boxes) * BigDecimal(unitsPerBox)
         return BigDecimal.valueOf(sealed.boxes) * BigDecimal(blistersPerBox ?: 0) *
             BigDecimal(unitsPerBlister ?: 0) + BigDecimal.valueOf(sealed.blisters) * BigDecimal(unitsPerBlister ?: 0)
     }
@@ -39,6 +44,10 @@ internal data class Packaging(
         if (unitsPerBottle != null) {
             val bottles = remaining.divideToIntegralValue(BigDecimal(unitsPerBottle)).longValueExact()
             return SealedStock(bottles = bottles)
+        }
+        if (unitsPerBox != null) {
+            val boxes = remaining.divideToIntegralValue(BigDecimal(unitsPerBox)).longValueExact()
+            return SealedStock(boxes = boxes)
         }
         val blisterSize = unitsPerBlister ?: return SealedStock()
         val wholeBlisters = remaining.divideToIntegralValue(BigDecimal(blisterSize)).longValueExact()
@@ -62,13 +71,19 @@ internal data class StockCount(
     val sealed: SealedStock = SealedStock(),
     val loose: BigDecimal = BigDecimal.ZERO,
     val bottled: Boolean = false,
+    val directBox: Boolean = false,
+    val looseEstimated: Boolean = false,
 ) {
     init { require(loose.signum() >= 0) }
     fun total(packaging: Packaging): BigDecimal = packaging.total(sealed) + loose
     fun label(unit: String): String {
-        val packages = if (bottled || sealed.bottles > 0) "${sealed.bottles} 瓶"
-            else "${sealed.boxes} 盒 · ${sealed.blisters} 板"
-        return "$packages · 散装 ${loose.doseLabel()} $unit"
+        val packages = when {
+            bottled || sealed.bottles > 0 -> "${sealed.bottles} 瓶"
+            directBox -> "${sealed.boxes} 盒"
+            else -> "${sealed.boxes} 盒 · ${sealed.blisters} 板"
+        }
+        val estimate = if (looseEstimated) "约" else ""
+        return "$packages · 散装$estimate ${loose.doseLabel()} $unit"
     }
 }
 

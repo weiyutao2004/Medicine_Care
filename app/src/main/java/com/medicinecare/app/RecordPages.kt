@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -24,7 +25,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 @Composable
-internal fun RecordPage(state: CareState, today: LocalDate, isAdmin: Boolean, show: (Sheet) -> Unit) {
+internal fun RecordPage(isAdmin: Boolean, show: (Sheet) -> Unit) {
     PageHeader("记一笔")
     val actions = listOf(
         "添加复诊计划" to Sheet.EventForm(EventKind.VISIT),
@@ -43,18 +44,20 @@ internal fun RecordPage(state: CareState, today: LocalDate, isAdmin: Boolean, sh
             Text("补记服药")
         }
     }
-    StockTable(state, today)
 }
 
 @Composable
-private fun StockTable(state: CareState, today: LocalDate) {
+internal fun InventoryPage(state: CareState, today: LocalDate, isAdmin: Boolean, show: (Sheet) -> Unit) {
     val medicines = state.medicines.filterNot { it.archived }
     val latestPickups = remember(state.pickups) { state.pickups.latestByMedicine() }
     val forecasts = remember(medicines, state.doses, today) {
         val records = state.doses.values.groupBy { it.task.medicineId }
         medicines.associate { it.id to it.forecastStock(today, records[it.id].orEmpty()) }
     }
-    Section("药品库存")
+    PageHeader("药品库存")
+    if (isAdmin && state.medicines.count { !it.deleted } > 1) {
+        OutlinedButton(onClick = { show(Sheet.SortMedicines) }) { Text("排序") }
+    }
     Panel {
         if (medicines.isEmpty()) {
             Body("暂无药品库存")
@@ -80,7 +83,8 @@ private fun StockTable(state: CareState, today: LocalDate) {
                         val amount = medicine.stock
                         if (amount == null) Body("库存待登记")
                         else {
-                            Title("${amount.doseLabel()} ${medicine.unit}")
+                            val estimate = if (medicine.looseEstimated) "约 " else ""
+                            Title("$estimate${amount.doseLabel()} ${medicine.unit}")
                             if (medicine.packaging.hasPackages) {
                                 Body(medicine.countedStock().label(medicine.unit))
                             }
@@ -90,6 +94,7 @@ private fun StockTable(state: CareState, today: LocalDate) {
                         StockForecastCell(forecast, today)
                     }
                 }
+                if (medicine.looseEstimated) Body("散装数量为估算，预计用完时间是估计值", amber)
                 latestPickups[medicine.id]?.let { pickup ->
                     val next = pickup.nextEligibleDate
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -100,6 +105,10 @@ private fun StockTable(state: CareState, today: LocalDate) {
                         Status("警告 · 配药日前可能缺药", cream, amber)
                     }
                 }
+                TextButton(
+                    onClick = { show(Sheet.MedicineDetail(medicine.id, readOnly = !isAdmin)) },
+                    modifier = Modifier.testTag("stock-detail-${medicine.id}"),
+                ) { Text("详情") }
             }
         }
     }
@@ -372,7 +381,7 @@ internal fun PickupRecordDetail(pickup: Pickup, state: CareState, close: () -> U
         pickup.lines.forEach { line ->
             val medicine = state.medicine(line.medicineId)
             Body("${medicine.name} · ${line.amount.label()} ${medicine.unit}")
-            line.packages?.takeIf { it.bottled || it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
+            line.packages?.takeIf { it.bottled || it.directBox || it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
         }
         AttachmentGallery(pickup.attachments)
         if (model.isAdmin) {
