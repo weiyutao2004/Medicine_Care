@@ -6,8 +6,10 @@ import android.provider.MediaStore
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -61,10 +63,11 @@ class PhotoViewerTest {
             compose.onNodeWithText("1 / 2").assertIsDisplayed()
 
             val pager = compose.onNodeWithTag("photo-pager")
+            val fullScreenPhoto = hasContentDescription("第一张照片") and hasAnyAncestor(hasTestTag("photo-pager"))
             compose.waitUntil(15_000) {
-                compose.onAllNodesWithContentDescription("第一张照片").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodes(fullScreenPhoto).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithContentDescription("第一张照片").assertIsDisplayed().performTouchInput { doubleClick() }
+            compose.onNode(fullScreenPhoto).assertIsDisplayed().performTouchInput { doubleClick() }
             pager.performTouchInput { swipeLeft() }
             compose.onNodeWithText("1 / 2").assertIsDisplayed()
             pager.performTouchInput { doubleClick() }
