@@ -51,6 +51,6 @@ internal class VisitRecorder(private val context: Context) {
             return null
         }
         val date = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
-        return Attachment(name = "就诊录音 $date", kind = AttachmentKind.AUDIO, path = file.name)
+        return Attachment(name = "录音 $date", kind = AttachmentKind.AUDIO, path = file.name)
     }
 }

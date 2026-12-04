@@ -30,6 +30,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
@@ -59,34 +61,147 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        model.returnToApp()
         resumeCount += 1
         model.refreshReminders()
     }
 
+    override fun onStop() {
+        if (!isChangingConfigurations) model.leaveApp()
+        super.onStop()
+    }
 }
 
 internal class CareViewModel(private val application: Application) : AndroidViewModel(application) {
     private val store = CareStore.get(application)
+    private val access = AdminAccess(application)
+    private var backgroundAt: Long? = null
     val state = store.state
     var sheet by mutableStateOf<Sheet?>(null)
     var tab by mutableStateOf(Tab.TODAY)
-    var deviceUnlocked by mutableStateOf(false)
+    var isAdmin by mutableStateOf(false)
+        private set
+    var authenticating by mutableStateOf(false)
+        private set
+    var authError by mutableStateOf<String?>(null)
+        private set
+    val adminConfigured get() = access.configured
     var error by mutableStateOf<String?>(null)
         private set
     var pendingReminder by mutableStateOf<Pair<String, String>?>(null)
         private set
 
     init { load() }
-
-    fun load() = runOperation { store.load() }
-
+    fun load() = runOperation { store.load(); store.clearOldDrafts() }
     fun clearError() { error = null }
 
-    fun update(transform: (CareState) -> CareState) { save(transform) {} }
+    fun leaveApp() { backgroundAt = android.os.SystemClock.elapsedRealtime() }
 
-    fun save(transform: (CareState) -> CareState, completed: () -> Unit) = runOperation {
+    fun returnToApp() {
+        if (backgroundAt?.let { android.os.SystemClock.elapsedRealtime() - it >= 180_000 } == true) exitAdmin()
+        backgroundAt = null
+    }
+
+    fun enterAdmin(secret: String, confirmation: String?, ownerVerified: Boolean) {
+        if (authenticating) return
+        authenticating = true
+        authError = null
+        viewModelScope.launch {
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    access.enter(secret, confirmation, ownerVerified)
+                }
+                if (sheet == Sheet.AdminLogin) {
+                    isAdmin = true
+                    sheet = null
+                    tab = Tab.SETTINGS
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: IllegalArgumentException) {
+                authError = failure.message
+            } catch (_: Exception) {
+                authError = "暂时无法验证口令，请重试。"
+            } finally {
+                authenticating = false
+            }
+        }
+    }
+
+    fun exitAdmin() {
+        if (!isAdmin) return
+        isAdmin = false
+        sheet = null
+        tab = Tab.TODAY
+    }
+
+    private fun requireAdmin() {
+        val expired = backgroundAt?.let { android.os.SystemClock.elapsedRealtime() - it >= 180_000 } == true
+        require(isAdmin && !expired) { "请先验证管理员口令。" }
+    }
+
+    fun update(transform: (CareState) -> CareState) {
+        saveAdmin("修改管理设置", transform) {}
+    }
+
+    fun saveAdmin(action: String, transform: (CareState) -> CareState, completed: () -> Unit = {}) =
+        commit(completed) { before ->
+            requireAdmin()
+            val after = transform(before)
+            if (before == after) before else after.audited(action)
+        }
+
+    fun recordDose(task: DoseTask, amount: java.math.BigDecimal, actual: LocalDateTime, manual: Boolean,
+                   edit: Boolean, completed: () -> Unit) {
+        val time = LocalDateTime.now()
+        val operation: (CareState) -> CareState = { before -> before.take(task, amount, actual, time, edit, manual) }
+        if (edit) saveAdmin("更正服药记录", operation, completed)
+        else commit(completed) { before ->
+            require(!before.medicine(task.medicineId).archived) { "此药已归档，请让管理员恢复后再登记。" }
+            require(before.doses[task.id]?.status != DoseStatus.SKIPPED) { "已保存的记录需要由管理员更正。" }
+            operation(before)
+        }
+    }
+
+    fun respondToDose(task: DoseTask, postpone: Boolean) = commit { before ->
+        if (before.medicine(task.medicineId).archived) before
+        else if (postpone) before.snooze(task, LocalDateTime.now()) else before.skip(task)
+    }
+
+    fun saveVisit(visit: Visit, eventId: String?, editing: Boolean, done: () -> Unit) {
+        if (editing) saveAdmin("更正就诊记录", { it.saveVisit(visit) }, done)
+        else commit(done) { before ->
+            val saved = if (before.visits.any { it.id == visit.id }) before else before.saveVisit(visit)
+            saved.completeEvent(eventId, EventKind.VISIT)
+        }
+    }
+
+    fun savePickup(pickup: Pickup, eventId: String?, editing: Boolean, done: () -> Unit) {
+        if (editing) saveAdmin("更正配药记录", { it.correctPickup(pickup, LocalDateTime.now()) }, done)
+        else commit(done) { before ->
+            require(pickup.lines.all { !before.medicine(it.medicineId).archived }) { "归档药品暂时无法登记入库。" }
+            before.receive(pickup, LocalDateTime.now()).completeEvent(eventId, EventKind.PICKUP)
+        }
+    }
+
+    fun saveSymptom(symptom: Symptom, editing: Boolean, done: () -> Unit) {
+        if (editing) saveAdmin("更正病情记录", { it.saveSymptom(symptom) }, done)
+        else commit(done) { if (it.symptoms.any { item -> item.id == symptom.id }) it else it.saveSymptom(symptom) }
+    }
+
+    private fun CareState.completeEvent(eventId: String?, kind: EventKind): CareState {
+        val event = events.firstOrNull { it.id == eventId && it.kind == kind && !it.finished } ?: return this
+        return saveEvent(event.copy(status = EventStatus.COMPLETED))
+    }
+
+    private fun commit(completed: () -> Unit = {}, transform: (CareState) -> CareState) = runOperation {
         store.update(transform)
         completed()
+    }
+
+    fun runAdminOperation(task: suspend () -> Unit) = runOperation {
+        requireAdmin()
+        task()
     }
 
     fun runOperation(task: suspend () -> Unit) {
@@ -106,13 +221,13 @@ internal class CareViewModel(private val application: Application) : AndroidView
 
     fun refreshReminders() = runOperation { store.refreshReminders() }
 
-    fun exportBackup(uri: android.net.Uri, completed: () -> Unit) = runOperation {
+    fun exportBackup(uri: android.net.Uri, completed: () -> Unit) = runAdminOperation {
         store.exportBackup(uri)
         completed()
     }
 
-    fun restoreBackup(uri: android.net.Uri, completed: () -> Unit) = runOperation {
-        CareBackup.restore(application, uri, store)
+    fun restoreBackup(uri: android.net.Uri, completed: () -> Unit) = runAdminOperation {
+        CareBackup.restore(application, uri, store, ::requireAdmin)
         sheet = null
         completed()
     }
@@ -131,14 +246,15 @@ internal class CareViewModel(private val application: Application) : AndroidView
                 tab = Tab.TODAY
                 val day = id.split('/').getOrNull(2)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
                 val task = state.doses[id]?.task ?: day?.let { date -> state.tasksOn(date).firstOrNull { it.id == id } }
-                if (task != null) sheet = Sheet.DoseForm(task.medicineId, task)
+                if (task != null && (isAdmin || state.doses[id]?.status !in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED)) &&
+                    !state.medicine(task.medicineId).archived) sheet = Sheet.DoseForm(task.medicineId, task)
             }
             ReminderKind.EVENT.name -> {
-                tab = Tab.CARE
+                tab = Tab.TODAY
                 state.events.firstOrNull { it.id == id }?.let { sheet = Sheet.EventForm(it.kind, it) }
             }
             ReminderKind.LOW_STOCK.name -> {
-                tab = Tab.MEDICINES
+                tab = Tab.TODAY
                 if (state.medicines.any { it.id == id }) sheet = Sheet.MedicineDetail(id)
             }
         }
@@ -166,8 +282,8 @@ internal val careColors = lightColorScheme(
 )
 internal enum class Tab(val title: String, val icon: ImageVector) {
     TODAY("今天", Icons.Default.Home),
-    MEDICINES("药品", Icons.Default.Favorite),
-    CARE("就医", Icons.Default.DateRange),
+    RECORD("记一笔", Icons.Default.Favorite),
+    LOG("日志", Icons.Default.DateRange),
     SETTINGS("设置", Icons.Default.Settings),
 }
 
@@ -178,9 +294,14 @@ internal sealed interface Sheet {
     data class Inventory(val medicineId: String) : Sheet
     data class VisitForm(val item: Visit? = null, val event: CareEvent? = null) : Sheet
     data class VisitDetail(val id: String) : Sheet
-    data class PickupForm(val medicineId: String? = null, val event: CareEvent? = null) : Sheet
+    data class PickupForm(val medicineId: String? = null, val event: CareEvent? = null, val item: Pickup? = null) : Sheet
+    data class PickupDetail(val id: String) : Sheet
+    data class SymptomForm(val item: Symptom? = null) : Sheet
+    data class SymptomDetail(val id: String) : Sheet
+    data object ChooseMedicine : Sheet
+    data object BrowseMedicines : Sheet
+    data object AdminLogin : Sheet
     data class EventForm(val kind: EventKind, val item: CareEvent? = null, val suggestedTitle: String = "") : Sheet
-    data class AttachmentPreview(val item: Attachment, val visitId: String) : Sheet
 }
 
 @Composable
@@ -197,17 +318,11 @@ internal fun CareApp(model: CareViewModel = viewModel(), resumeCount: Int = 0) {
         }
         return
     }
-    val window = androidx.activity.compose.LocalActivity.current?.window
-    SideEffect {
-        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
-        if (current.deviceLockEnabled) window?.addFlags(flag) else window?.clearFlags(flag)
-    }
-    if (current.deviceLockEnabled && !model.deviceUnlocked) {
-        DeviceUnlockScreen { model.deviceUnlocked = true }
-        return
-    }
     LaunchedEffect(model.pendingReminder, current) { model.routeReminder(current) }
-    CarePages(model, current, resumeCount)
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, maxOf(density.fontScale, current.textSize.scale))) {
+        CarePages(model, current, resumeCount)
+    }
 }
 
 @Composable
@@ -228,8 +343,10 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
 
     LaunchedEffect(model.error) {
         val error = model.error ?: return@LaunchedEffect
-        snackbar.showSnackbar(error)
-        model.clearError()
+        if (model.sheet == null) {
+            snackbar.showSnackbar(error)
+            model.clearError()
+        }
     }
 
     Column(Modifier.fillMaxSize().background(paper).windowInsetsPadding(
@@ -244,10 +361,10 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     when (tab) {
-                        Tab.TODAY -> TodayPage(state, now, show, update)
-                        Tab.MEDICINES -> MedicinesPage(state, show)
-                        Tab.CARE -> CarePage(state, show)
-                        Tab.SETTINGS -> SettingsPage(state, resumeCount, model, notify)
+                        Tab.TODAY -> TodayPage(state, now, show, model)
+                        Tab.RECORD -> RecordPage(show)
+                        Tab.LOG -> CareLogPage(state, model, show)
+                        Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
                     }
                     Spacer(Modifier.height(4.dp))
                 }
@@ -273,50 +390,73 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
     key(model.sheet) {
         when (val open = model.sheet) {
             null -> Unit
-            is Sheet.MedicineForm -> MedicineEditor(open.item, close) { medicine, initialStock ->
-                model.save({ previous ->
+            Sheet.AdminLogin -> AdminLoginDialog(model, close)
+            Sheet.ChooseMedicine, Sheet.BrowseMedicines -> CareDialog(
+                if (open == Sheet.ChooseMedicine) "选择要补记的药" else "查看药品", close,
+            ) {
+                val active = state.medicines.filterNot { it.archived }
+                if (active.isEmpty()) Body("请联系管理员添加药品。")
+                active.forEach { medicine ->
+                    OutlinedButton(onClick = {
+                        show(if (open == Sheet.ChooseMedicine) Sheet.DoseForm(medicine.id) else Sheet.MedicineDetail(medicine.id))
+                    }, modifier = Modifier.fillMaxWidth()) { Text(medicine.name) }
+                }
+            }
+            is Sheet.MedicineForm -> if (model.isAdmin) MedicineEditor(open.item, close) { medicine, initialStock ->
+                model.saveAdmin(if (open.item == null) "添加药品" else "修改药品与用药计划", { previous ->
                     val saved = previous.saveMedicine(medicine)
                     if (initialStock == null) saved else saved.countStock(medicine.id, initialStock, LocalDateTime.now())
                 }) { if (model.sheet == open) show(Sheet.MedicineDetail(medicine.id)) }
-            }
-            is Sheet.MedicineDetail -> if (state.medicines.any { it.id == open.id }) {
-                MedicineDetail(state, open.id, close, show, update, notify)
             } else Unit
-            is Sheet.Inventory -> InventoryEditor(state.medicine(open.medicineId), close) { amount ->
-                model.save({ it.countStock(open.medicineId, amount, LocalDateTime.now()) }) {
-                    show(Sheet.MedicineDetail(open.medicineId))
+            is Sheet.MedicineDetail -> if (state.medicines.any { it.id == open.id }) {
+                MedicineDetail(state, open.id, close, show, model, notify)
+            } else Unit
+            is Sheet.Inventory -> if (model.isAdmin) InventoryEditor(state.medicine(open.medicineId), close) { amount ->
+                model.saveAdmin("盘点药品", { it.countStock(open.medicineId, amount, LocalDateTime.now()) }) {
+                    if (model.sheet == open) show(Sheet.MedicineDetail(open.medicineId))
                 }
-            }
-            is Sheet.DoseForm -> DoseEditor(state, open, close) { task, amount, actual, edit ->
-                val instant = LocalDateTime.now()
-                val transform: (CareState) -> CareState = { it.take(task, amount, actual, instant, edit, manual = open.task == null) }
-                transform(state)
-                model.save(transform) {
-                    if (model.sheet == open) close()
-                    notify(if (edit) "已更新服药记录" else "已记录服药")
+            } else Unit
+            is Sheet.DoseForm -> if (model.isAdmin || state.doses[open.task?.id]?.status !in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED)) {
+                DoseEditor(state, open, close) { task, amount, actual, edit ->
+                    model.recordDose(task, amount, actual, open.task == null, edit) {
+                        if (model.sheet == open) close()
+                        notify(if (edit) "已更新服药记录" else "已记录服药")
+                    }
                 }
-            }
-            is Sheet.VisitForm -> VisitEditor(open.item, open.event, close) { visit ->
-                model.save({ previous ->
-                    val saved = previous.saveVisit(visit)
-                    if (open.event == null) saved else saved.saveEvent(open.event.copy(status = EventStatus.COMPLETED))
-                }) { if (model.sheet == open) show(Sheet.VisitDetail(visit.id)) }
-            }
+            } else Unit
+            is Sheet.VisitForm -> if (model.isAdmin || open.item == null) VisitEditor(open.item, open.event, close) { visit ->
+                model.saveVisit(visit, open.event?.id, open.item != null) {
+                    if (model.sheet == open) show(Sheet.VisitDetail(visit.id))
+                }
+            } else Unit
             is Sheet.VisitDetail -> state.visits.firstOrNull { it.id == open.id }?.let {
-                VisitDetail(it, close, show, update)
+                VisitRecordDetail(it, close, show, model)
             }
-            is Sheet.PickupForm -> PickupEditor(state.medicines, open, close) { pickup ->
-                model.save({ previous ->
-                    val saved = previous.receive(pickup, LocalDateTime.now())
-                    if (open.event == null) saved else saved.saveEvent(open.event.copy(status = EventStatus.COMPLETED))
-                }) {
-                    if (model.sheet == open) close()
+            is Sheet.PickupForm -> if (model.isAdmin || open.item == null) PickupEditor(state.medicines, open, close) { pickup ->
+                model.savePickup(pickup, open.event?.id, open.item != null) {
+                    if (model.sheet == open) show(Sheet.PickupDetail(pickup.id))
                     notify("配药记录已保存，库存已更新")
                 }
+            } else Unit
+            is Sheet.PickupDetail -> state.pickups.firstOrNull { it.id == open.id }?.let {
+                PickupRecordDetail(it, state, close, show, model)
             }
-            is Sheet.EventForm -> EventEditor(open.kind, open.item, open.suggestedTitle, close, show, update)
-            is Sheet.AttachmentPreview -> AttachmentDialog(open.item) { show(Sheet.VisitDetail(open.visitId)) }
+            is Sheet.SymptomForm -> if (model.isAdmin || open.item == null) SymptomEditor(open.item, close) { symptom ->
+                model.saveSymptom(symptom, open.item != null) {
+                    if (model.sheet == open) show(Sheet.SymptomDetail(symptom.id))
+                }
+            } else Unit
+            is Sheet.SymptomDetail -> state.symptoms.firstOrNull { it.id == open.id }?.let {
+                SymptomRecordDetail(it, close, show, model)
+            }
+            is Sheet.EventForm -> if (model.isAdmin) EventEditor(open.kind, open.item, open.suggestedTitle, close, show, update)
+                else open.item?.let { EventRecordDetail(it, close, show) }
         }
+    }
+    if (model.sheet != null) model.error?.let { message ->
+        AlertDialog(onDismissRequest = model::clearError, title = { Text("操作未完成") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = model::clearError) { Text("知道了") } })
     }
 }
 
@@ -374,25 +514,39 @@ private fun TodayPage(
     state: CareState,
     now: LocalDateTime,
     show: (Sheet) -> Unit,
-    update: ((CareState) -> CareState) -> Unit,
+    model: CareViewModel,
 ) {
     val weekdays = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
     PageHeader("今天", "${now.toLocalDate().format(dateLabel)} · ${weekdays[now.dayOfWeek.value - 1]}")
-    val dayTasks = state.tasksOn(now.toLocalDate())
-        .filter { state.doses[it.id]?.manual != true }
+    val dayTasks = state.tasksOn(now.toLocalDate()).filter {
+        val record = state.doses[it.id]
+        record?.manual != true && (!state.medicine(it.medicineId).archived ||
+            record?.status in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED))
+    }
     val outstanding = state.doses.values.filter {
-        it.status == DoseStatus.SNOOZED && it.task.scheduled.toLocalDate() < now.toLocalDate()
+        it.status == DoseStatus.SNOOZED && it.task.scheduled.toLocalDate() < now.toLocalDate() &&
+            !state.medicine(it.task.medicineId).archived
     }.map { it.task }
-    val tasks = (outstanding + dayTasks).sortedBy { state.doses[it.id]?.snoozedUntil ?: it.scheduled }
+    val tasks = (outstanding + dayTasks).sortedWith(compareBy<DoseTask> { task ->
+        when (state.doses[task.id]?.status) {
+            DoseStatus.TAKEN, DoseStatus.SKIPPED -> 2
+            else -> if ((state.doses[task.id]?.snoozedUntil ?: task.scheduled) <= now) 0 else 1
+        }
+    }.thenBy { state.doses[it.id]?.snoozedUntil ?: it.scheduled })
     val done = dayTasks.count { state.doses[it.id]?.status == DoseStatus.TAKEN }
+    val due = tasks.firstOrNull {
+        state.doses[it.id]?.status !in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED) &&
+            (state.doses[it.id]?.snoozedUntil ?: it.scheduled) <= now
+    }
     val next = state.nextTask(now)
+    val featured = due?.let { it to it.scheduled } ?: next
 
     Panel(color = forest) {
-        Text("下一次服药", color = Color(0xFFBFDED0), style = MaterialTheme.typography.labelLarge)
-        if (next == null) {
+        Text(if (due == null) "下一次服药" else "现在该吃药", color = Color(0xFFBFDED0), style = MaterialTheme.typography.labelLarge)
+        if (featured == null) {
             Text("暂无待提醒计划", color = Color.White, style = MaterialTheme.typography.headlineSmall)
         } else {
-            val (task, at) = next
+            val (task, at) = featured
             val medicine = state.medicine(task.medicineId)
             Text(
                 if (at.toLocalDate() == now.toLocalDate()) at.toLocalTime().format(hourMinute) else at.readable(),
@@ -400,7 +554,16 @@ private fun TodayPage(
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
             )
-            Text("${medicine.name} · ${task.amount.doseLabel()} ${medicine.unit}", color = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                MedicineThumbnail(medicine)
+                Text("${medicine.name} · ${task.amount.doseLabel()} ${medicine.unit}", color = Color.White,
+                    style = MaterialTheme.typography.titleLarge)
+            }
+            if (due != null) Button(
+                onClick = { show(Sheet.DoseForm(task.medicineId, task)) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = forest),
+            ) { Text("已服用") }
         }
         if (dayTasks.isNotEmpty()) {
             LinearProgressIndicator(
@@ -414,10 +577,13 @@ private fun TodayPage(
     }
 
     Section("服药任务")
+    if (state.medicines.any { !it.archived }) {
+        TextButton(onClick = { show(Sheet.BrowseMedicines) }) { Text("查看药品") }
+    }
     if (tasks.isEmpty()) {
         Panel {
             Body("今天没有安排服药")
-            TextButton(onClick = { show(Sheet.MedicineForm()) }) { Text("添加药品") }
+            if (state.medicines.isEmpty()) Body("需要添加药品时，请联系管理员。")
         }
     }
     tasks.forEach { task ->
@@ -433,6 +599,7 @@ private fun TodayPage(
         }
         Panel {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                MedicineThumbnail(medicine, Modifier.padding(end = 8.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Title(medicine.name)
                     Body("${task.scheduled.toLocalTime().format(hourMinute)} · ${task.amount.doseLabel()} ${medicine.unit}")
@@ -444,18 +611,18 @@ private fun TodayPage(
             record?.snoozedUntil?.let { Body("延后至 ${it.readable()}") }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 when (record?.status) {
-                    DoseStatus.TAKEN -> {
+                    DoseStatus.TAKEN -> if (model.isAdmin) {
                         TextButton(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }) { Text("修改记录") }
-                        TextButton(onClick = { update { it.undo(task.id, LocalDateTime.now()) } }) { Text("撤销") }
+                        TextButton(onClick = { model.saveAdmin("撤销服药记录", { it.undo(task.id, LocalDateTime.now()) }) }) { Text("撤销") }
                     }
-                    DoseStatus.SKIPPED -> {
+                    DoseStatus.SKIPPED -> if (model.isAdmin) {
                         TextButton(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }) { Text("补记服药") }
-                        TextButton(onClick = { update { it.undo(task.id, LocalDateTime.now()) } }) { Text("撤销跳过") }
+                        TextButton(onClick = { model.saveAdmin("撤销跳过", { it.undo(task.id, LocalDateTime.now()) }) }) { Text("撤销跳过") }
                     }
                     else -> {
-                        Button(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }) { Text("已服用") }
-                        TextButton(onClick = { update { it.snooze(task, LocalDateTime.now()) } }) { Text("稍后提醒") }
-                        TextButton(onClick = { update { it.skip(task) } }) { Text("跳过") }
+                        Button(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }, Modifier.heightIn(min = 52.dp)) { Text("已服用") }
+                        TextButton(onClick = { model.respondToDose(task, true) }) { Text("稍后提醒") }
+                        TextButton(onClick = { model.respondToDose(task, false) }) { Text("跳过") }
                     }
                 }
             }

@@ -3,7 +3,6 @@
 package com.medicinecare.app
 
 import android.Manifest
-import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -28,8 +27,12 @@ internal fun MedicinesPage(state: CareState, show: (Sheet) -> Unit) {
     state.medicines.forEach { medicine ->
         Panel {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Title(medicine.name)
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    MedicineThumbnail(medicine, Modifier.padding(end = 8.dp))
+                    Title(medicine.name)
+                }
                 when {
+                    medicine.archived -> Status("已归档")
                     medicine in state.lowStock -> Status("低库存", cream, amber)
                     medicine.plan?.paused == true -> Status("计划已暂停")
                     medicine.plan == null -> Status("按需记录")
@@ -41,7 +44,9 @@ internal fun MedicinesPage(state: CareState, show: (Sheet) -> Unit) {
                 style = MaterialTheme.typography.headlineSmall,
             )
             medicine.plan?.let { plan ->
-                Body("${plan.times.joinToString(" / ") { it.format(hourMinute) }} · 每次 ${plan.dose.doseLabel()} ${medicine.unit}")
+                plan.times.sorted().forEach { time ->
+                    Body("${time.format(hourMinute)} · ${plan.amountAt(time).doseLabel()} ${medicine.unit}")
+                }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(onClick = { show(Sheet.MedicineDetail(medicine.id)) }) { Text("查看详情") }
@@ -57,7 +62,7 @@ internal fun MedicineDetail(
     medicineId: String,
     close: () -> Unit,
     show: (Sheet) -> Unit,
-    update: ((CareState) -> CareState) -> Unit,
+    model: CareViewModel,
     notify: (String) -> Unit,
 ) {
     val medicine = state.medicine(medicineId)
@@ -67,15 +72,11 @@ internal fun MedicineDetail(
     val changes = state.stockChanges.filter { it.medicineId == medicineId }.asReversed()
     var tab by rememberSaveable { mutableStateOf("计划与库存") }
     CareDialog(medicine.name, close) {
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            val sections = listOf("计划与库存", "服药记录", "库存流水")
-            sections.forEachIndexed { index, label ->
-                SegmentedButton(
-                    selected = tab == label,
-                    onClick = { tab = label },
-                    shape = SegmentedButtonDefaults.itemShape(index, sections.size),
-                    icon = {},
-                ) { Text(label) }
+        AttachmentGallery(medicine.attachments)
+        if (medicine.archived) Body("药品已归档")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("计划与库存", "服药记录", "库存流水").forEach { label ->
+                FilterChip(selected = tab == label, onClick = { tab = label }, label = { Text(label) })
             }
         }
         when (tab) {
@@ -85,33 +86,44 @@ internal fun MedicineDetail(
                     Body(medicine.stockLabel())
                     medicine.threshold?.let { Body("低库存阈值 · ${it.label()} ${medicine.unit}") }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { show(Sheet.Inventory(medicineId)) }) { Text("盘点") }
-                        TextButton(onClick = { show(Sheet.PickupForm(medicineId = medicineId)) }) { Text("配药入库") }
+                        if (model.isAdmin) TextButton(onClick = { show(Sheet.Inventory(medicineId)) }) { Text("盘点") }
+                        if (!medicine.archived) TextButton(onClick = { show(Sheet.PickupForm(medicineId = medicineId)) }) { Text("配药入库") }
                     }
                 }
                 Panel {
                     Title("服药计划")
                     if (plan == null) Body("按需记录")
                     else {
-                        Body("${plan.times.joinToString(" / ") { it.format(hourMinute) }} · 每次 ${plan.dose.doseLabel()} ${medicine.unit}")
+                        plan.times.sorted().forEach { time ->
+                    Body("${time.format(hourMinute)} · ${plan.amountAt(time).doseLabel()} ${medicine.unit}")
+                }
                         val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
                         Body(plan.days.sorted().joinToString("、") { "周" + weekdays[it.value - 1] })
                         Body("${plan.start} 至 ${plan.end ?: "长期"}")
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { show(Sheet.MedicineForm(medicine)) }) { Text("编辑药品") }
-                        if (plan != null) {
+                        if (model.isAdmin) {
+                            TextButton(onClick = { show(Sheet.MedicineForm(medicine)) }) { Text("编辑药品") }
                             TextButton(onClick = {
-                                update { it.saveMedicine(medicine.copy(plan = plan.copy(paused = !plan.paused))) }
-                                notify(if (plan.paused) "已恢复计划" else "已暂停计划")
+                                val archive = !medicine.archived
+                                model.saveAdmin(if (archive) "归档药品" else "恢复药品", {
+                                    it.saveMedicine(it.medicine(medicineId).copy(archived = archive))
+                                }) { notify(if (archive) "已归档药品" else "已恢复药品") }
+                            }) { Text(if (medicine.archived) "恢复药品" else "归档药品") }
+                        }
+                        if (model.isAdmin && plan != null && !medicine.archived) {
+                            TextButton(onClick = {
+                                model.saveAdmin(if (plan.paused) "恢复用药计划" else "暂停用药计划", {
+                                    it.saveMedicine(it.medicine(medicineId).copy(plan = plan.copy(paused = !plan.paused)))
+                                }) { notify(if (plan.paused) "已恢复计划" else "已暂停计划") }
                             }) { Text(if (plan.paused) "恢复计划" else "暂停计划") }
                         }
-                        TextButton(onClick = { show(Sheet.DoseForm(medicineId)) }) { Text("补记服药") }
+                        if (!medicine.archived) TextButton(onClick = { show(Sheet.DoseForm(medicineId)) }) { Text("补记服药") }
                     }
                 }
             }
             "服药记录" -> {
-                Button(onClick = { show(Sheet.DoseForm(medicineId)) }) { Text("补记服药") }
+                if (!medicine.archived) Button(onClick = { show(Sheet.DoseForm(medicineId)) }) { Text("补记服药") }
                 if (records.isEmpty()) Body("暂无服药记录")
                 records.forEach { record ->
                     Panel {
@@ -119,11 +131,11 @@ internal fun MedicineDetail(
                         if (!record.manual) Body("计划 · ${record.task.scheduled.readable()}")
                         record.actual?.let { Body("实际 · ${it.readable()} · ${record.amount?.doseLabel()} ${medicine.unit}") }
                         record.snoozedUntil?.let { Body("延后至 ${it.readable()}") }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (model.isAdmin) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = { show(Sheet.DoseForm(medicineId, record.task)) }) {
                                 Text(if (record.status == DoseStatus.TAKEN) "修改记录" else "补记服药")
                             }
-                            TextButton(onClick = { update { it.undo(record.task.id, LocalDateTime.now()) } }) { Text("撤销") }
+                            TextButton(onClick = { model.saveAdmin("撤销服药记录", { it.undo(record.task.id, LocalDateTime.now()) }) }) { Text("撤销") }
                         }
                     }
                 }
@@ -235,9 +247,18 @@ internal fun SettingsPage(
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) restoreUri = it.toString()
     }
-    val credential = context.getSystemService(KeyguardManager::class.java)
 
-    PageHeader("设置")
+    Panel {
+        Title("界面字号")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextSize.entries.forEach { size ->
+                FilterChip(selected = state.textSize == size, onClick = {
+                    model.saveAdmin("调整界面字号", { it.copy(textSize = size) })
+                }, label = { Text(size.title) })
+            }
+        }
+        Body("界面也会跟随手机的字体放大设置。")
+    }
     Panel {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
@@ -283,22 +304,6 @@ internal fun SettingsPage(
     }
     MedicationAlarmSettings(state, resumeCount, hasPermission, model, notify)
     Panel {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Title("启动锁")
-            Switch(checked = state.deviceLockEnabled, onCheckedChange = { enabled ->
-                if (enabled && !credential.isDeviceSecure) notify("请先在手机设置中设置锁屏密码。")
-                else model.save({ it.copy(deviceLockEnabled = enabled) }) {
-                    if (enabled) model.deviceUnlocked = false
-                }
-            })
-        }
-        Body("开启后，重新启动应用时需要使用手机锁屏凭据解锁。")
-        if (state.deviceLockEnabled) {
-            TextButton(onClick = { model.deviceUnlocked = false }) { Text("立即锁定") }
-        }
-    }
-    Panel {
         Title("本机数据")
         Body("用药、库存、就医记录和附件保存在手机上。导出的备份 ZIP 包含记录和附件，请妥善保管。")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -338,6 +343,7 @@ internal fun SettingsPage(
                             exampleState(LocalDateTime.now()).copy(
                                 remindersEnabled = false,
                                 deviceLockEnabled = current.deviceLockEnabled,
+                                textSize = current.textSize,
                                 snoozeMinutes = current.snoozeMinutes,
                             )
                         } else current

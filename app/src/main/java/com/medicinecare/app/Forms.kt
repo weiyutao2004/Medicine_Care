@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -39,6 +40,7 @@ internal fun CareDialog(
     close: () -> Unit,
     confirm: (() -> Unit)? = null,
     confirmLabel: String = "保存",
+    confirmEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -57,7 +59,7 @@ internal fun CareDialog(
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = close) { Text(if (confirm == null) "关闭" else "取消") }
-                        if (confirm != null) Button(onClick = confirm) { Text(confirmLabel) }
+                        if (confirm != null) Button(onClick = confirm, enabled = confirmEnabled) { Text(confirmLabel) }
                     }
                 }
             }
@@ -194,6 +196,17 @@ private fun packagingInput(units: String, boards: String): Packaging? {
     return Packaging(unitsPerBlister, blistersPerBox)
 }
 
+private data class ScheduleInput(
+    val key: String = id(),
+    val time: String = "",
+    val amount: String = "1",
+) : java.io.Serializable
+
+private val scheduleSaver = listSaver<List<ScheduleInput>, ScheduleInput>(
+    save = { it },
+    restore = { it },
+)
+
 @Composable
 internal fun MedicineEditor(
     previous: Medicine?,
@@ -201,6 +214,7 @@ internal fun MedicineEditor(
     save: (Medicine, StockCount?) -> Unit,
 ) {
     val medicineId = rememberSaveable { previous?.id ?: id() }
+    val media = rememberMediaDraft(previous?.attachments.orEmpty())
     var name by rememberSaveable { mutableStateOf(previous?.name.orEmpty()) }
     var unit by rememberSaveable { mutableStateOf(previous?.unit ?: "片") }
     var stock by rememberSaveable { mutableStateOf(StockInput()) }
@@ -211,8 +225,11 @@ internal fun MedicineEditor(
     var threshold by rememberSaveable { mutableStateOf(previous?.threshold?.label().orEmpty()) }
     var planned by rememberSaveable { mutableStateOf(previous == null || previous.plan != null) }
     val original = previous?.plan
-    var amount by rememberSaveable { mutableStateOf(original?.dose?.doseLabel() ?: "1") }
-    var times by rememberSaveable { mutableStateOf(original?.times?.joinToString("，") { it.format(hourMinute) } ?: "08:00") }
+    var schedule by rememberSaveable(stateSaver = scheduleSaver) {
+        mutableStateOf(original?.times?.sorted()?.map {
+            ScheduleInput(time = it.format(hourMinute), amount = original.amountAt(it).doseLabel())
+        } ?: listOf(ScheduleInput(time = "08:00")))
+    }
     var days by rememberSaveable { mutableIntStateOf(original?.days?.sumOf { 1 shl (it.value - 1) } ?: 127) }
     var start by rememberSaveable { mutableStateOf(original?.start?.toString() ?: LocalDate.now().toString()) }
     var end by rememberSaveable { mutableStateOf(original?.end?.toString().orEmpty()) }
@@ -220,8 +237,9 @@ internal fun MedicineEditor(
     CareDialog(if (previous == null) "添加药品" else "编辑药品", close, confirm = {
         val opening = packaging?.let { stock.count(it) }
         val limit = parseQuantity(threshold)
-        val dose = parseQuantity(amount)
-        val enteredTimes = times.split('，', ',', '、').map(::parseTime)
+        val slots = schedule.map { parseTime(it.time) to parseQuantity(it.amount) }
+        val validTimes = slots.mapNotNull { it.first }
+        val amounts = slots.mapNotNull { (time, dose) -> if (time != null && dose != null) time to dose else null }.toMap()
         val begins = parseDate(start)
         val ends = parseDate(end)
         error = when {
@@ -230,8 +248,10 @@ internal fun MedicineEditor(
             hasSealedStock && packaging != previous?.packaging -> "库存中仍有整盒或整板。请先盘点为实际包装状态，再修改规格。"
             !stock.blank && opening == null -> "请输入有效的初始库存。"
             threshold.isNotBlank() && (limit == null || limit.signum() < 0) -> "请输入有效的库存阈值。"
-            planned && (dose == null || dose.signum() <= 0) -> "每次用量必须大于零。"
-            planned && enteredTimes.any { it == null } -> "请按 08:00，20:00 的格式填写服药时间。"
+            planned && (schedule.isEmpty() || validTimes.size != schedule.size) -> "请为每个时段填写有效的时间。"
+            planned && validTimes.distinct().size != validTimes.size -> "每个服药时间只能设置一次。"
+            planned && (amounts.size != schedule.size || amounts.values.any { it.signum() <= 0 }) ->
+                "请为每个时段填写大于零的用量。"
             planned && days == 0 -> "请至少选择一个服药日。"
             planned && (begins == null || (end.isNotBlank() && (ends == null || ends < begins))) -> "请检查疗程起止日期。"
             else -> null
@@ -239,20 +259,23 @@ internal fun MedicineEditor(
         if (error == null) {
             val plan = if (planned) Plan(
                 version = original?.version ?: id(),
-                dose = requireNotNull(dose),
-                times = enteredTimes.filterNotNull().distinct().sorted(),
+                dose = amounts.getValue(validTimes.min()),
+                times = validTimes.sorted(),
                 days = DayOfWeek.entries.filter { days and (1 shl (it.value - 1)) != 0 }.toSet(),
                 start = requireNotNull(begins),
                 end = ends,
                 paused = original?.paused ?: false,
+                dosesByTime = amounts,
             ) else null
             save(Medicine(medicineId, name.trim(), unit.trim(), previous?.stock, limit, plan,
-                requireNotNull(packaging), previous?.sealed ?: SealedStock()), opening?.takeUnless { stock.blank })
+                requireNotNull(packaging), previous?.sealed ?: SealedStock(), media.items, previous?.archived ?: false),
+                opening?.takeUnless { stock.blank })
         }
-    }) {
+    }, confirmEnabled = !media.busy) {
         Field("药名", name, { name = it })
         if (previous == null) Field("单位", unit, { unit = it }, supporting = "例如片、粒、袋或毫升")
         else Body("库存单位 · $unit")
+        MediaFields(media)
         Title("药品包装")
         Field("每板有几$unit（选填）", units, { units = it }, number = true)
         Field("每盒有几板（选填）", boards, { boards = it }, number = true,
@@ -267,8 +290,23 @@ internal fun MedicineEditor(
             Switch(checked = planned, onCheckedChange = { planned = it })
         }
         if (planned) {
-            DoseField("每次用量（$unit）", amount) { amount = it }
-            Field("服药时间", times, { times = it }, supporting = "24 小时制，多个时间用逗号分开")
+            Title("每个时段的用量")
+            schedule.forEachIndexed { index, entry ->
+                key(entry.key) {
+                    Panel {
+                        TimeField("服药时间", entry.time) { value ->
+                            schedule = schedule.toMutableList().apply { set(index, entry.copy(time = value)) }
+                        }
+                        DoseField("本次用量（$unit）", entry.amount) { value ->
+                            schedule = schedule.toMutableList().apply { set(index, entry.copy(amount = value)) }
+                        }
+                        if (schedule.size > 1) TextButton(onClick = {
+                            schedule = schedule.filterNot { it.key == entry.key }
+                        }) { Text("移除此时段") }
+                    }
+                }
+            }
+            OutlinedButton(onClick = { schedule = schedule + ScheduleInput() }) { Text("添加服药时段") }
             Title("重复日期")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 listOf("一", "二", "三", "四", "五", "六", "日").forEachIndexed { index, label ->
@@ -314,7 +352,7 @@ internal fun DoseEditor(
     var time by rememberSaveable { mutableStateOf(defaultActual.toLocalTime().format(hourMinute)) }
     val manualId = rememberSaveable { id() }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
-    val editing = existing?.status == DoseStatus.TAKEN
+    val editing = existing?.status in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED)
     val title = when {
         editing -> "修改服药记录"
         form.task == null -> "补记服药"
@@ -352,6 +390,7 @@ internal fun DoseEditor(
 @Composable
 internal fun VisitEditor(previous: Visit?, event: CareEvent?, close: () -> Unit, save: (Visit) -> Unit) {
     val visitId = rememberSaveable { previous?.id ?: id() }
+    val media = rememberMediaDraft(previous?.attachments.orEmpty())
     var date by rememberSaveable { mutableStateOf(previous?.date?.toString() ?: LocalDate.now().toString()) }
     var hospital by rememberSaveable { mutableStateOf(previous?.hospital.orEmpty()) }
     var department by rememberSaveable { mutableStateOf(previous?.department.orEmpty()) }
@@ -364,15 +403,15 @@ internal fun VisitEditor(previous: Visit?, event: CareEvent?, close: () -> Unit,
             error = "请填写医院及有效的就诊日期。"
         } else {
             save(Visit(visitId, day, hospital.trim(), department.trim(), notes.trim(), advice.trim(),
-                previous?.attachments.orEmpty()))
+                media.items))
         }
-    }) {
+    }, confirmEnabled = !media.busy) {
         DateField("就诊日期", date) { date = it }
         Field("医院或诊所", hospital, { hospital = it })
         Field("科室（选填）", department, { department = it })
         Field("就诊要点（选填）", notes, { notes = it }, multiline = true)
         Field("医嘱（选填）", advice, { advice = it }, multiline = true)
-        if (previous == null) Body("保存后可在详情页添加图片和录音。")
+        MediaFields(media, audioAllowed = true)
         Failure(error)
     }
 }
@@ -384,18 +423,35 @@ private val pickupAmountsSaver = mapSaver<Map<String, StockInput>>(
 
 @Composable
 internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, close: () -> Unit, save: (Pickup) -> Unit) {
-    var date by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
-    var location by rememberSaveable { mutableStateOf(form.event?.title.orEmpty()) }
-    var amounts by rememberSaveable(stateSaver = pickupAmountsSaver) {
-        mutableStateOf(form.medicineId?.let { mapOf(it to StockInput()) } ?: emptyMap())
+    val previous = form.item
+    val media = rememberMediaDraft(previous?.attachments.orEmpty())
+    val available = medicines.filter { !it.archived || previous?.lines?.any { line -> line.medicineId == it.id } == true }
+    var date by rememberSaveable { mutableStateOf(previous?.date?.toString() ?: LocalDate.now().toString()) }
+    var location by rememberSaveable { mutableStateOf(previous?.location ?: form.event?.title.orEmpty()) }
+    val initial = remember(previous) {
+        previous?.lines?.associate { line ->
+            val medicine = medicines.first { it.id == line.medicineId }
+            val count = line.packages?.takeIf {
+                runCatching { it.total(medicine.packaging).compareTo(line.amount) == 0 }.getOrDefault(false)
+            }
+            line.medicineId to StockInput(
+                boxes = count?.sealed?.boxes?.toString().orEmpty(),
+                blisters = count?.sealed?.blisters?.toString().orEmpty(),
+                loose = (count?.loose ?: line.amount).doseLabel(),
+            )
+        } ?: form.medicineId?.let { mapOf(it to StockInput()) }.orEmpty()
     }
-    val pickupId = rememberSaveable { id() }
+    var amounts by rememberSaveable(stateSaver = pickupAmountsSaver) { mutableStateOf(initial) }
+    val pickupId = rememberSaveable { previous?.id ?: id() }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
-    CareDialog("登记配药入库", close, confirm = {
+    CareDialog(if (previous == null) "登记配药入库" else "更正配药记录", close, confirm = {
         val day = parseDate(date)
-        val chosen = medicines.filter { amounts.containsKey(it.id) }
+        val chosen = available.filter { amounts.containsKey(it.id) }
         val entered = chosen.mapNotNull { medicine ->
-            val count = amounts[medicine.id]?.count(medicine.packaging) ?: return@mapNotNull null
+            val input = amounts[medicine.id] ?: return@mapNotNull null
+            val originalLine = previous?.lines?.firstOrNull { it.medicineId == medicine.id }
+            if (originalLine != null && input == initial[medicine.id]) return@mapNotNull originalLine
+            val count = input.count(medicine.packaging) ?: return@mapNotNull null
             val quantity = count.total(medicine.packaging)
             if (quantity.signum() <= 0) null else PickupLine(medicine.id, quantity, count)
         }
@@ -405,14 +461,14 @@ internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, clo
             else -> null
         }
         if (error == null && day != null) {
-            save(Pickup(pickupId, day, location.trim(), entered))
+            save(Pickup(pickupId, day, location.trim(), entered, media.items, previous?.createdAt ?: LocalDateTime.now()))
         }
-    }, confirmLabel = "确认入库") {
+    }, confirmLabel = if (previous == null) "确认入库" else "保存更正", confirmEnabled = !media.busy) {
         DateField("实际取药日期", date) { date = it }
         Field("取药地点", location, { location = it })
-        if (medicines.isEmpty()) Body("请先在药品页添加需要入库的药品。")
-        else Body("只填写实际拿到的药品数量。")
-        medicines.forEach { medicine ->
+        if (available.isEmpty()) Body("管理员添加药品后，就可以登记配药。")
+        else Body(if (previous == null) "只填写实际拿到的药品数量。" else "修改数量后按差额调整库存，可在药品详情复核包装。")
+        available.forEach { medicine ->
             val input = amounts[medicine.id]
             FilterChip(selected = input != null,
                 onClick = { amounts = if (input == null) amounts + (medicine.id to StockInput()) else amounts - medicine.id },
@@ -421,6 +477,35 @@ internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, clo
                 amounts = amounts + (medicine.id to it)
             }
         }
+        MediaFields(media)
+        Failure(error)
+    }
+}
+
+@Composable
+internal fun SymptomEditor(previous: Symptom?, close: () -> Unit, save: (Symptom) -> Unit) {
+    val symptomId = rememberSaveable { previous?.id ?: id() }
+    val initial = remember { previous?.at ?: LocalDateTime.now() }
+    var date by rememberSaveable { mutableStateOf(initial.toLocalDate().toString()) }
+    var time by rememberSaveable { mutableStateOf(initial.toLocalTime().format(hourMinute)) }
+    var notes by rememberSaveable { mutableStateOf(previous?.notes.orEmpty()) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val media = rememberMediaDraft(previous?.attachments.orEmpty())
+    CareDialog(if (previous == null) "记不舒服" else "更正病情记录", close, confirm = {
+        val day = parseDate(date)
+        val clock = parseTime(time)
+        val at = if (day != null && clock != null) day.atTime(clock) else null
+        error = when {
+            at == null || at > LocalDateTime.now() -> "请选择已经发生的时间。"
+            notes.isBlank() && media.items.isEmpty() -> "请写下感受，或添加照片、录音。"
+            else -> null
+        }
+        if (error == null && at != null) save(Symptom(symptomId, at, notes.trim(), media.items))
+    }, confirmEnabled = !media.busy) {
+        DateField("开始不舒服的日期", date) { date = it }
+        TimeField("开始时间", time) { time = it }
+        Field("哪里不舒服（选填）", notes, { notes = it }, multiline = true)
+        MediaFields(media, audioAllowed = true)
         Failure(error)
     }
 }

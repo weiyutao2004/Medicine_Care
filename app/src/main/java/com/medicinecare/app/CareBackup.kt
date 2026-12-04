@@ -33,8 +33,8 @@ private data class BackupRecords(val version: Int, val state: CareState)
 
 internal object CareBackup {
     suspend fun export(context: Context, uri: Uri, state: CareState) = withContext(Dispatchers.IO) {
-        val attachments = state.visits.flatMap { it.attachments }.mapNotNull { it.localFile(context) }.distinctBy { it.name }
-        val records = careJson.encodeToString(BackupRecords.serializer(), BackupRecords(1, state.copy(deviceLockEnabled = false)))
+        val attachments = state.attachments().mapNotNull { it.localFile(context) }.distinctBy { it.name }
+        val records = careJson.encodeToString(BackupRecords.serializer(), BackupRecords(2, state.copy(deviceLockEnabled = false)))
             .toByteArray(Charsets.UTF_8)
         require(records.size <= MAX_RECORD_BYTES && attachments.sumOf(File::length) + records.size <= MAX_BACKUP_BYTES) {
             "备份超出 250 MB 或记录大小上限。"
@@ -51,16 +51,19 @@ internal object CareBackup {
         }
     }
 
-    suspend fun restore(context: Context, uri: Uri, store: CareStore) {
+    suspend fun restore(context: Context, uri: Uri, store: CareStore, authorized: () -> Unit = {}) {
         val staged = mutableMapOf<String, File>()
         try {
             val snapshot = withContext(Dispatchers.IO) { decode(context, uri, staged) }
-            val restored = store.update { current -> snapshot.copy(deviceLockEnabled = current.deviceLockEnabled) }
-            val active = restored.visits.flatMap { it.attachments }.mapNotNull { it.path }.toSet()
+            val restored = store.update { current ->
+                authorized()
+                snapshot.copy(deviceLockEnabled = current.deviceLockEnabled)
+            }
+            val active = restored.attachments().mapNotNull { it.path }.toSet()
             withContext(Dispatchers.IO) { staged.values.filterNot { it.name in active }.forEach { it.delete() } }
         } catch (failure: Exception) {
             // Cancelled after a successful commit still leaves the files referenced by the database.
-            val active = store.state.value?.visits.orEmpty().flatMap { it.attachments }.mapNotNull { it.path }.toSet()
+            val active = store.state.value?.attachments().orEmpty().mapNotNull { it.path }.toSet()
             withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 staged.values.filterNot { it.name in active }.forEach { it.delete() }
             }
@@ -97,14 +100,11 @@ internal object CareBackup {
             }
         }
         val backup = requireNotNull(snapshot)
-        require(backup.version == 1)
+        require(backup.version in 1..2)
         backup.state.checkBackup()
-        val visits = backup.state.visits.map { visit ->
-            visit.copy(attachments = visit.attachments.map { item ->
-                if (item.path == null) item else item.copy(path = staged.getValue(item.path).name)
-            })
+        return backup.state.mapAttachments { item ->
+            if (item.path == null) item else item.copy(path = staged.getValue(item.path).name)
         }
-        return backup.state.copy(visits = visits)
     }
 }
 
@@ -124,12 +124,14 @@ private fun CareState.checkBackup() {
     val medicineIds = medicines.map { it.id }.toSet()
     require(medicineIds.size == medicines.size && events.distinctBy { it.id }.size == events.size)
     require(visits.distinctBy { it.id }.size == visits.size && pickups.distinctBy { it.id }.size == pickups.size)
+    require(symptoms.distinctBy { it.id }.size == symptoms.size && managementChanges.distinctBy { it.id }.size == managementChanges.size)
     require(snoozeMinutes in 1..60)
     require(medicines.all { medicine ->
         val remaining = medicine.loose
         (remaining == null || remaining.signum() >= 0) &&
             (medicine.threshold == null || medicine.threshold.signum() >= 0) &&
-            (medicine.plan == null || (medicine.plan.dose.signum() > 0 && medicine.plan.times.isNotEmpty()))
+            (medicine.plan == null || (medicine.plan.dose.signum() > 0 && medicine.plan.times.isNotEmpty() &&
+                medicine.plan.dosesByTime.all { (time, dose) -> time in medicine.plan.times && dose.signum() > 0 }))
     })
     require(doses.all { (key, record) -> key == record.task.id && record.task.medicineId in medicineIds })
     require(stockChanges.all { it.medicineId in medicineIds })

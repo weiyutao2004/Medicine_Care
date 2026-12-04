@@ -17,7 +17,7 @@ internal fun CareState.remindersBetween(from: LocalDateTime, through: LocalDateT
     val eventsDue = events.filter { !it.finished && it.reminderAt in from..through }.map {
         Reminder(it.id, ReminderKind.EVENT, it.reminderAt, "${it.kind.label}提醒", "${it.title} · ${it.at.readable()}")
     }
-    val active = medicines.filter { it.plan?.paused == false }.associateBy { it.id }
+    val active = medicines.filter { !it.archived && it.plan?.paused == false }.associateBy { it.id }
     val scheduled = generateSequence(from.toLocalDate()) { it.plusDays(1) }
         .takeWhile { it <= through.toLocalDate() }
         .flatMap { tasksOn(it).asSequence() }

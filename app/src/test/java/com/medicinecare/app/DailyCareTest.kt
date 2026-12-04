@@ -1,0 +1,60 @@
+package com.medicinecare.app
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.math.BigDecimal
+import java.time.LocalDateTime
+import java.time.LocalTime
+
+class DailyCareTest {
+    private val now = LocalDateTime.of(2026, 12, 4, 9, 0)
+    private val example = exampleState(now)
+    private val medicine = example.medicines.first()
+    private val plan = requireNotNull(medicine.plan)
+
+    @Test
+    fun legacyPlanRepeatsTheOriginalDosageAtEveryScheduledTime() {
+        val json = careJson.encodeToString(Plan.serializer(), plan)
+        val restored = careJson.decodeFromString(Plan.serializer(), json)
+        assertTrue(restored.dosesByTime.isEmpty())
+        assertEquals(listOf(BigDecimal.ONE, BigDecimal.ONE), restored.times.map(restored::amountAt))
+        assertEquals(TextSize.LARGE, careJson.decodeFromString(CareState.serializer(), "{}").textSize)
+    }
+
+    @Test
+    fun scheduledTasksAndNotificationsUseTheirOwnAmountsAndPreserveHistory() {
+        val morning = LocalTime.of(8, 0)
+        val evening = LocalTime.of(20, 0)
+        val updated = medicine.copy(plan = plan.copy(
+            dosesByTime = mapOf(morning to BigDecimal("0.5"), evening to BigDecimal("0.25")),
+        ))
+        val state = example.saveMedicine(updated)
+        val tasks = state.tasksOn(now.toLocalDate())
+        assertEquals(listOf(BigDecimal("0.5"), BigDecimal("0.25")), tasks.map { it.amount })
+        assertTrue(state.remindersBetween(now, now.plusHours(12)).single().detail.contains("1/4"))
+        val taken = state.take(tasks.first(), tasks.first().amount, now, now)
+        val edited = taken.saveMedicine(updated.copy(plan = plan.copy(dosesByTime = mapOf(morning to BigDecimal.ONE))))
+        assertEquals(BigDecimal("0.5"), edited.tasksOn(now.toLocalDate()).first().amount)
+        val serialized = careJson.decodeFromString(CareState.serializer(), careJson.encodeToString(CareState.serializer(), state))
+        assertEquals(tasks.map { it.amount }, serialized.tasksOn(now.toLocalDate()).map { it.amount })
+    }
+
+    @Test
+    fun archivingStopsFutureAlarmsWhileRetainingRecordedDoses() {
+        val task = example.tasksOn(now.toLocalDate()).first()
+        val taken = example.take(task, BigDecimal.ONE, now, now)
+        val archived = taken.saveMedicine(taken.medicine(medicine.id).copy(archived = true))
+        assertNull(archived.nextTask(now))
+        assertEquals(listOf(task.id), archived.tasksOn(now.toLocalDate()).map { it.id })
+    }
+
+    @Test
+    fun correctingPickupOnlyAppliesTheStockDifference() {
+        val pickup = Pickup(date = now.toLocalDate(), location = "药房",
+            lines = listOf(PickupLine(medicine.id, BigDecimal("4"))))
+        val state = example.receive(pickup, now)
+        val corrected = state.correctPickup(pickup.copy(lines = listOf(PickupLine(medicine.id, BigDecimal("2")))), now)
+        assertEquals("20", corrected.medicine(medicine.id).stock?.label())
+        assertEquals("18", corrected.deletePickup(pickup.id, now).medicine(medicine.id).stock?.label())
+    }
+}

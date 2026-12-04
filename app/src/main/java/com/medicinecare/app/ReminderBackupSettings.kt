@@ -33,7 +33,7 @@ internal fun MedicationAlarmSettings(
     val activeAlarm by MedicationAlarm.active.collectAsState()
     val fullScreen = remember(resumeCount) { AlarmPreferences.canShowOnLockScreen(context) }
     val chooseSound = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) model.runOperation {
+        if (uri != null) model.runAdminOperation {
             AlarmPreferences.chooseSound(context, uri)
             alarm = AlarmPreferences.read(context)
             notify("闹钟铃声已更新")
@@ -45,9 +45,11 @@ internal fun MedicationAlarmSettings(
             verticalAlignment = Alignment.CenterVertically) {
             Title("服药闹钟")
             Switch(checked = alarm.enabled, onCheckedChange = { enabled ->
-                AlarmPreferences.enable(context, enabled)
-                alarm = AlarmPreferences.read(context)
-                model.refreshReminders()
+                model.runAdminOperation {
+                    AlarmPreferences.enable(context, enabled)
+                    alarm = AlarmPreferences.read(context)
+                    model.refreshReminders()
+                }
             })
         }
         if (!state.remindersEnabled) Body("系统提醒已关闭，服药计划暂时不会触发闹钟。")
@@ -63,8 +65,10 @@ internal fun MedicationAlarmSettings(
             TextButton(onClick = { chooseSound.launch(arrayOf("audio/*")) }) { Text("选择本地铃声") }
             if (alarm.soundName != null) {
                 TextButton(onClick = {
-                    AlarmPreferences.resetSound(context)
-                    alarm = AlarmPreferences.read(context)
+                    model.runAdminOperation {
+                        AlarmPreferences.resetSound(context)
+                        alarm = AlarmPreferences.read(context)
+                    }
                 }) { Text("恢复默认铃声") }
             }
             TextButton(onClick = {
@@ -98,7 +102,7 @@ internal fun AutomaticBackupSettings(model: CareViewModel, notify: (String) -> U
     var error by rememberSaveable { mutableStateOf(false) }
     var archives by remember { mutableStateOf<List<AutoBackupArchive>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) model.runOperation { AutoBackup.selectFolder(context, uri) }
+        if (uri != null) model.runAdminOperation { AutoBackup.selectFolder(context, uri) }
     }
 
     Panel {
@@ -107,7 +111,7 @@ internal fun AutomaticBackupSettings(model: CareViewModel, notify: (String) -> U
             Title("自动备份")
             Switch(checked = config.enabled, onCheckedChange = { enabled ->
                 if (enabled && config.folder == null) notify("请先选择自动备份文件夹。")
-                else model.runOperation { AutoBackup.update(context, AutoBackup.config(context).copy(enabled = enabled)) }
+                else model.runAdminOperation { AutoBackup.update(context, AutoBackup.config(context).copy(enabled = enabled)) }
             })
         }
         Body(config.folderName ?: "尚未选择文件夹")
@@ -119,7 +123,7 @@ internal fun AutomaticBackupSettings(model: CareViewModel, notify: (String) -> U
             BackupInterval.entries.forEach { interval ->
                 FilterChip(
                     selected = interval == config.interval,
-                    onClick = { model.runOperation { AutoBackup.update(context, AutoBackup.config(context).copy(interval = interval)) } },
+                    onClick = { model.runAdminOperation { AutoBackup.update(context, AutoBackup.config(context).copy(interval = interval)) } },
                     label = { Text(interval.label) },
                 )
             }
@@ -130,7 +134,7 @@ internal fun AutomaticBackupSettings(model: CareViewModel, notify: (String) -> U
             TextButton(onClick = {
                 val days = keepDays.trim().toIntOrNull()
                 if (days == null || days !in 1..365) error = true
-                else model.runOperation { AutoBackup.update(context, AutoBackup.config(context).copy(keepDays = days)) }
+                else model.runAdminOperation { AutoBackup.update(context, AutoBackup.config(context).copy(keepDays = days)) }
             }) { Text("保存保留天数") }
         }
         if (config.folder != null) {
@@ -139,9 +143,9 @@ internal fun AutomaticBackupSettings(model: CareViewModel, notify: (String) -> U
             status.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(enabled = config.enabled, onClick = {
-                    model.runOperation { AutoBackup.runNow(context); notify("已请求立即备份") }
+                    model.runAdminOperation { AutoBackup.runNow(context); notify("已请求立即备份") }
                 }) { Text("立即备份") }
-                TextButton(onClick = { model.runOperation { archives = AutoBackup.archives(context) } }) { Text("查看自动备份") }
+                TextButton(onClick = { model.runAdminOperation { archives = AutoBackup.archives(context) } }) { Text("查看自动备份") }
             }
         }
     }

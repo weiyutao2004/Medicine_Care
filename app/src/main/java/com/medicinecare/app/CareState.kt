@@ -29,7 +29,10 @@ internal data class Plan(
     val start: LocalDate,
     val end: LocalDate? = null,
     val paused: Boolean = false,
+    val dosesByTime: Map<LocalTime, BigDecimal> = emptyMap(),
 ) {
+    fun amountAt(time: LocalTime): BigDecimal = dosesByTime[time] ?: dose
+
     fun occursOn(date: LocalDate): Boolean =
         !paused && date >= start && (end == null || date <= end) && date.dayOfWeek in days
 }
@@ -44,6 +47,8 @@ internal data class Medicine(
     val plan: Plan? = null,
     val packaging: Packaging = Packaging(),
     val sealed: SealedStock = SealedStock(),
+    val attachments: List<Attachment> = emptyList(),
+    val archived: Boolean = false,
 ) {
     val loose: BigDecimal? get() = stock?.minus(packaging.total(sealed))
     fun stockLabel(): String = stock?.let {
@@ -119,7 +124,30 @@ internal data class Pickup(
     val date: LocalDate,
     val location: String,
     val lines: List<PickupLine>,
+    val attachments: List<Attachment> = emptyList(),
+    val createdAt: LocalDateTime? = null,
 )
+
+@Serializable
+internal data class Symptom(
+    val id: String = id(),
+    val at: LocalDateTime,
+    val notes: String,
+    val attachments: List<Attachment> = emptyList(),
+)
+
+@Serializable
+internal data class ManagementChange(
+    val id: String = id(),
+    val at: LocalDateTime,
+    val action: String,
+    val detail: String,
+)
+
+@Serializable
+internal enum class TextSize(val title: String, val scale: Float) {
+    STANDARD("标准", 1f), LARGE("大号", 1.18f), EXTRA_LARGE("特大号", 1.42f)
+}
 
 @Serializable
 internal enum class EventKind(val label: String) { VISIT("复诊"), PICKUP("配药 / 取药") }
@@ -150,9 +178,12 @@ internal data class CareState(
     val snoozeMinutes: Int = 10,
     val remindersEnabled: Boolean = true,
     val deviceLockEnabled: Boolean = false,
+    val symptoms: List<Symptom> = emptyList(),
+    val managementChanges: List<ManagementChange> = emptyList(),
+    val textSize: TextSize = TextSize.LARGE,
 ) {
     val lowStock: List<Medicine> get() = medicines.filter {
-        it.stock != null && it.threshold != null && it.stock <= it.threshold
+        !it.archived && it.stock != null && it.threshold != null && it.stock <= it.threshold
     }
 
     fun medicine(medicineId: String): Medicine = medicines.first { it.id == medicineId }
@@ -160,7 +191,7 @@ internal data class CareState(
     fun tasksOn(date: LocalDate): List<DoseTask> {
         val scheduled = medicines.flatMap { medicine ->
             val plan = medicine.plan
-            if (plan == null || !plan.occursOn(date)) return@flatMap emptyList()
+            if (medicine.archived || plan == null || !plan.occursOn(date)) return@flatMap emptyList()
             plan.times.map { time -> scheduledTask(medicine, plan, date, time) }
         }
         val records = doses.values.filter { it.task.scheduled.toLocalDate() == date }
@@ -170,7 +201,7 @@ internal data class CareState(
 
     fun nextTask(now: LocalDateTime): Pair<DoseTask, LocalDateTime>? {
         val recordedSlots = doses.values.filterNot { it.manual }.map { it.task.slot }.toSet()
-        val active = medicines.filter { it.plan?.paused == false }
+        val active = medicines.filter { !it.archived && it.plan?.paused == false }
         val activeIds = active.map { it.id }.toSet()
         val snoozed = doses.values.mapNotNull { record ->
             record.snoozedUntil
@@ -192,7 +223,7 @@ internal data class CareState(
     }
 
     private fun scheduledTask(medicine: Medicine, plan: Plan, date: LocalDate, time: LocalTime): DoseTask =
-        DoseTask("${medicine.id}/${plan.version}/$date/$time", medicine.id, date.atTime(time), plan.dose)
+        DoseTask("${medicine.id}/${plan.version}/$date/$time", medicine.id, date.atTime(time), plan.amountAt(time))
 
     private val DoseTask.slot: Pair<String, LocalDateTime> get() = medicineId to scheduled
 
@@ -266,6 +297,43 @@ internal data class CareState(
         }
         return state.copy(pickups = state.pickups + pickup)
     }
+
+    fun correctPickup(pickup: Pickup, now: LocalDateTime): CareState =
+        adjustPickup(pickup.id, pickup, now)
+
+    fun deletePickup(pickupId: String, now: LocalDateTime): CareState =
+        adjustPickup(pickupId, null, now)
+
+    private fun adjustPickup(pickupId: String, replacement: Pickup?, now: LocalDateTime): CareState {
+        val previous = pickups.firstOrNull { it.id == pickupId } ?: return this
+        fun totals(lines: List<PickupLine>) = lines.groupBy { it.medicineId }.mapValues { (_, entries) ->
+            entries.fold(BigDecimal.ZERO) { total, line -> total + line.amount }
+        }
+        val before = totals(previous.lines)
+        val after = totals(replacement?.lines.orEmpty())
+        val reason = if (replacement == null) "撤销配药入库" else "更正配药数量"
+        val updated = (before.keys + after.keys).fold(this) { state, medicineId ->
+            val delta = after.getOrDefault(medicineId, BigDecimal.ZERO) - before.getOrDefault(medicineId, BigDecimal.ZERO)
+            if (delta.signum() == 0) state else state.changeStock(medicineId, delta, reason, now)
+        }
+        return updated.copy(pickups = if (replacement == null) pickups.filterNot { it.id == pickupId }
+            else pickups.replaceOrAppend(replacement) { it.id })
+    }
+
+    fun saveSymptom(symptom: Symptom): CareState = copy(symptoms = symptoms.replaceOrAppend(symptom) { it.id })
+
+    fun audited(action: String, detail: String = "", now: LocalDateTime = LocalDateTime.now()): CareState =
+        copy(managementChanges = managementChanges + ManagementChange(at = now, action = action, detail = detail))
+
+    fun attachments(): List<Attachment> = medicines.flatMap { it.attachments } + visits.flatMap { it.attachments } +
+        pickups.flatMap { it.attachments } + symptoms.flatMap { it.attachments }
+
+    fun mapAttachments(transform: (Attachment) -> Attachment): CareState = copy(
+        medicines = medicines.map { it.copy(attachments = it.attachments.map(transform)) },
+        visits = visits.map { it.copy(attachments = it.attachments.map(transform)) },
+        pickups = pickups.map { it.copy(attachments = it.attachments.map(transform)) },
+        symptoms = symptoms.map { it.copy(attachments = it.attachments.map(transform)) },
+    )
 
     fun saveEvent(event: CareEvent): CareState = copy(events = events.replaceOrAppend(event) { it.id })
     fun saveVisit(visit: Visit): CareState = copy(visits = visits.replaceOrAppend(visit) { it.id })

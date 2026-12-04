@@ -81,6 +81,7 @@ internal abstract class CareDatabase : RoomDatabase() {
 internal class CareStore private constructor(private val context: Context) {
     private val dao = Room.databaseBuilder(context, CareDatabase::class.java, "medicine-care.db").build().care()
     private val lock = Mutex()
+    private var draftSweepDone = false
     private val current = MutableStateFlow<CareState?>(null)
     val state = current.asStateFlow()
 
@@ -96,14 +97,28 @@ internal class CareStore private constructor(private val context: Context) {
         }
         dao.replace(snapshots)
         current.value = after
-        val active = after.visits.flatMap { it.attachments }.mapNotNull { it.path }.toSet()
-        val removed = before.visits.flatMap { it.attachments }.filter { it.path != null && it.path !in active }
+        val active = after.attachments().mapNotNull { it.path }.toSet()
+        val removed = before.attachments().filter { it.path != null && it.path !in active }
         if (removed.isNotEmpty()) withContext(Dispatchers.IO) {
             removed.forEach { runCatching { it.localFile(context)?.delete() } }
         }
         runCatching { ReminderScheduler.refresh(context, after) }
         runCatching { ReminderScheduler.notifyLowStock(context, before, after) }
         after
+    }
+
+    suspend fun clearOldDrafts() = lock.withLock {
+        if (draftSweepDone) return@withLock
+        draftSweepDone = true
+        val saved = read().attachments().mapNotNull { it.path }.toSet()
+        withContext(Dispatchers.IO) {
+            val deadline = System.currentTimeMillis() - 24 * 60 * 60 * 1000
+            runCatching {
+                attachmentDirectory(context).listFiles().orEmpty().filter { file ->
+                    file.isFile && file.name !in saved && file.lastModified() in 1 until deadline
+                }.forEach { it.delete() }
+            }
+        }
     }
 
     suspend fun exportBackup(uri: Uri) = lock.withLock {
