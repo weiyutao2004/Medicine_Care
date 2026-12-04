@@ -445,7 +445,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                         }
                     }, confirmLabel = "确认删除") {
                         Title(medicine.name)
-                        Body("删除后会停止此药的提醒，并从药品管理和库存表移除。已有服药、配药和库存记录仍可在日志里查看。")
+                        Body("删除后会停止此药的后续提醒，并从药品管理和库存表移除。已有服药、配药和库存记录仍可在日志里查看。")
                     }
                 }
             } else Unit

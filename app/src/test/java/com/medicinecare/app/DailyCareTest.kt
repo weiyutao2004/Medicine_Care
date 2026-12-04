@@ -65,8 +65,8 @@ class DailyCareTest {
         val restored = careJson.decodeFromString(CareState.serializer(), careJson.encodeToString(CareState.serializer(), deleted))
         assertEquals(deleted, restored)
 
-        val unused = example.medicines.last()
-        assertEquals(listOf(medicine), example.deleteMedicine(unused.id).medicines)
+        val unused = Medicine(name = "未使用的药品", unit = "片")
+        assertEquals(example, example.saveMedicine(unused).deleteMedicine(unused.id))
         assertFalse(careJson.decodeFromString(Medicine.serializer(), """{"name":"旧版药品","unit":"片"}""").deleted)
     }
 
