@@ -453,7 +453,12 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             } else Unit
             is Sheet.MedicineForm -> if (model.isAdmin) MedicineEditor(open.item, close) { medicine, initialStock ->
                 model.saveAdmin(if (open.item == null) "添加药品" else "修改药品与用药计划", { previous ->
-                    val saved = previous.saveMedicine(medicine)
+                    val edited = if (open.item == null) medicine else {
+                        val current = previous.medicine(medicine.id)
+                        require(current.canUsePackaging(medicine.packaging)) { PACKAGING_CHANGE_REQUIRES_COUNT }
+                        medicine.copy(stock = current.stock, sealed = current.sealed)
+                    }
+                    val saved = previous.saveMedicine(edited)
                     if (initialStock == null) saved else saved.countStock(medicine.id, initialStock, LocalDateTime.now())
                 }) { if (model.sheet == open) show(Sheet.MedicineDetail(medicine.id)) }
             } else Unit

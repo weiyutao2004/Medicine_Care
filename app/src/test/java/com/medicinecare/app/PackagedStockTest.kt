@@ -43,6 +43,47 @@ class PackagedStockTest {
     }
 
     @Test
+    fun bottledStockUsesLooseUnitsBeforeOpeningABottle() {
+        val bottled = medicine.copy(packaging = Packaging(unitsPerBottle = 30), stock = null, sealed = SealedStock())
+        val count = StockCount(SealedStock(bottles = 2), BigDecimal("3"), bottled = true)
+        val state = CareState(medicines = listOf(bottled)).countStock(bottled.id, count, now)
+        val fromLoose = state.take(task, BigDecimal("2"), now, now).medicine(bottled.id)
+        assertEquals("2 瓶 · 散装 1 片", fromLoose.countedStock().label(bottled.unit))
+
+        val opened = state.take(task, BigDecimal("4.5"), now, now)
+        assertEquals("1 瓶 · 散装 28.5 片", opened.medicine(bottled.id).countedStock().label(bottled.unit))
+        assertEquals("58.5", opened.medicine(bottled.id).stock?.label())
+        val undone = opened.undo(task.id, now).medicine(bottled.id)
+        assertEquals("1 瓶 · 散装 33 片", undone.countedStock().label(bottled.unit))
+        assertEquals("63", undone.stock?.label())
+    }
+
+    @Test
+    fun bottledPickupAndHistoricalCountsRoundTrip() {
+        val packaging = Packaging(unitsPerBottle = 30)
+        val bottled = Medicine(name = "瓶装药", unit = "粒", packaging = packaging)
+        val received = StockCount(SealedStock(bottles = 2), BigDecimal("3"), bottled = true)
+        val line = PickupLine(bottled.id, received.total(packaging), received)
+        val pickup = Pickup(date = now.toLocalDate(), location = "药房", lines = listOf(line))
+        val state = CareState(medicines = listOf(bottled)).receive(pickup, now)
+        assertEquals("63", state.medicine(bottled.id).stock?.label())
+        assertEquals(state, state.receive(pickup, now))
+        assertFalse(state.medicine(bottled.id).canUsePackaging(Packaging(6, 2)))
+
+        val counted = state.countStock(bottled.id, BigDecimal("63"), now)
+        assertTrue(counted.medicine(bottled.id).canUsePackaging(Packaging(6, 2)))
+        val changed = counted.saveMedicine(counted.medicine(bottled.id).copy(packaging = Packaging(6, 2)))
+        val restored = careJson.decodeFromString(CareState.serializer(), careJson.encodeToString(CareState.serializer(), changed))
+        assertEquals(changed, restored)
+        assertEquals("0 瓶 · 散装 63 粒", restored.stockChanges.last().packages?.label(bottled.unit))
+        assertEquals("2 瓶 · 散装 3 粒", restored.pickups.single().lines.single().packages?.label(bottled.unit))
+
+        val legacy = careJson.decodeFromString(Packaging.serializer(), """{"unitsPerBlister":6,"blistersPerBox":2}""")
+        assertFalse(legacy.isBottle)
+        assertEquals(BigDecimal("18"), legacy.total(SealedStock(1, 1)))
+    }
+
+    @Test
     fun parsesCommonFractionsWithoutRounding() {
         assertEquals("0.5", parseQuantity("1/2")?.label())
         assertEquals("0.25", parseQuantity("1／4")?.label())

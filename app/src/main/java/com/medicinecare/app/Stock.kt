@@ -7,24 +7,40 @@ import kotlinx.serialization.UseContextualSerialization
 import java.math.BigDecimal
 import java.math.RoundingMode
 
+internal const val PACKAGING_CHANGE_REQUIRES_COUNT = "请先盘点，把现有整包装换算到散装数量，再修改包装规格。"
+
 @Serializable
-internal data class Packaging(val unitsPerBlister: Int? = null, val blistersPerBox: Int? = null) {
+internal data class Packaging(
+    val unitsPerBlister: Int? = null,
+    val blistersPerBox: Int? = null,
+    val unitsPerBottle: Int? = null,
+) {
     init {
         require(unitsPerBlister == null || unitsPerBlister in 1..10_000)
         require(blistersPerBox == null || (unitsPerBlister != null && blistersPerBox in 1..10_000))
+        require(unitsPerBottle == null || (unitsPerBottle in 1..10_000 && unitsPerBlister == null && blistersPerBox == null))
     }
+
+    val isBottle: Boolean get() = unitsPerBottle != null
+    val hasPackages: Boolean get() = unitsPerBlister != null || isBottle
 
     fun total(sealed: SealedStock): BigDecimal {
         require(blistersPerBox != null || sealed.boxes == 0L)
         require(unitsPerBlister != null || sealed.blisters == 0L)
+        require(isBottle || sealed.bottles == 0L)
+        if (unitsPerBottle != null) return BigDecimal.valueOf(sealed.bottles) * BigDecimal(unitsPerBottle)
         return BigDecimal.valueOf(sealed.boxes) * BigDecimal(blistersPerBox ?: 0) *
             BigDecimal(unitsPerBlister ?: 0) + BigDecimal.valueOf(sealed.blisters) * BigDecimal(unitsPerBlister ?: 0)
     }
 
-    // Use loose stock first, then open blisters and finally boxes as needed.
+    // Keep unopened packages until loose stock no longer covers the deduction.
     fun keepSealed(previous: SealedStock, remaining: BigDecimal): SealedStock {
-        val blisterSize = unitsPerBlister ?: return SealedStock()
         if (remaining >= total(previous)) return previous
+        if (unitsPerBottle != null) {
+            val bottles = remaining.divideToIntegralValue(BigDecimal(unitsPerBottle)).longValueExact()
+            return SealedStock(bottles = bottles)
+        }
+        val blisterSize = unitsPerBlister ?: return SealedStock()
         val wholeBlisters = remaining.divideToIntegralValue(BigDecimal(blisterSize)).longValueExact()
         val perBox = blistersPerBox ?: 1
         val boxes = minOf(previous.boxes, wholeBlisters / perBox)
@@ -33,22 +49,27 @@ internal data class Packaging(val unitsPerBlister: Int? = null, val blistersPerB
 }
 
 @Serializable
-internal data class SealedStock(val boxes: Long = 0, val blisters: Long = 0) {
-    init { require(boxes >= 0 && blisters >= 0) }
+internal data class SealedStock(val boxes: Long = 0, val blisters: Long = 0, val bottles: Long = 0) {
+    init { require(boxes >= 0 && blisters >= 0 && bottles >= 0) }
 
-    operator fun plus(other: SealedStock) =
-        SealedStock(Math.addExact(boxes, other.boxes), Math.addExact(blisters, other.blisters))
+    operator fun plus(other: SealedStock) = SealedStock(
+        Math.addExact(boxes, other.boxes), Math.addExact(blisters, other.blisters), Math.addExact(bottles, other.bottles),
+    )
 }
 
 @Serializable
 internal data class StockCount(
     val sealed: SealedStock = SealedStock(),
     val loose: BigDecimal = BigDecimal.ZERO,
+    val bottled: Boolean = false,
 ) {
     init { require(loose.signum() >= 0) }
     fun total(packaging: Packaging): BigDecimal = packaging.total(sealed) + loose
-    fun label(unit: String): String =
-        "${sealed.boxes} 盒 · ${sealed.blisters} 板 · 散装 ${loose.doseLabel()} $unit"
+    fun label(unit: String): String {
+        val packages = if (bottled || sealed.bottles > 0) "${sealed.bottles} 瓶"
+            else "${sealed.boxes} 盒 · ${sealed.blisters} 板"
+        return "$packages · 散装 ${loose.doseLabel()} $unit"
+    }
 }
 
 internal fun parseQuantity(text: String): BigDecimal? {

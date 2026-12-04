@@ -55,11 +55,13 @@ internal data class Medicine(
 
     val loose: BigDecimal? get() = stock?.minus(packaging.total(sealed))
     fun stockLabel(): String = stock?.let {
-        if (packaging.unitsPerBlister == null) "${it.label()} $unit"
+        if (!packaging.hasPackages) "${it.label()} $unit"
         else "${countedStock().label(unit)}（合计 ${it.label()} $unit）"
     } ?: "库存待登记"
 
-    fun countedStock() = StockCount(sealed, loose ?: BigDecimal.ZERO)
+    fun countedStock() = StockCount(sealed, loose ?: BigDecimal.ZERO, bottled = packaging.isBottle)
+
+    fun canUsePackaging(replacement: Packaging): Boolean = replacement == packaging || sealed == SealedStock()
 }
 
 @Serializable
@@ -389,7 +391,7 @@ internal data class CareState(
         return copy(
             medicines = medicines.replaceOrAppend(updated) { it.id },
             stockChanges = stockChanges + StockChange(medicineId, delta, reason, time, balance,
-                updated.countedStock().takeIf { medicine.packaging.unitsPerBlister != null }),
+                updated.countedStock().takeIf { medicine.packaging.hasPackages }),
         )
     }
 }

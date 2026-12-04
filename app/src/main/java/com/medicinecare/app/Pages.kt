@@ -229,7 +229,7 @@ internal fun CarePage(state: CareState, show: (Sheet) -> Unit) {
                     pickup.lines.forEach { line ->
                         val medicine = state.medicine(line.medicineId)
                         Body("${medicine.name} · 入库 ${line.amount.label()} ${medicine.unit}")
-                        line.packages?.takeIf { it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
+                        line.packages?.takeIf { it.bottled || it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
                     }
                     TextButton(onClick = { show(Sheet.PickupDetail(pickup.id)) }) { Text("查看配药") }
                 }

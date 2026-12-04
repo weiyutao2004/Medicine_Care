@@ -3,14 +3,21 @@ package com.medicinecare.app
 import android.app.KeyguardManager
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -50,12 +57,7 @@ class MedicineManagementTest {
             compose.onNodeWithText("1 盒 · 1 板 · 散装 1/2 片").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("删除药品").assertDoesNotExist()
 
-            tab("SETTINGS")
-            tap("管理员入口")
-            compose.onAllNodes(hasSetTextAction())[0].performTextInput("135790")
-            compose.onAllNodes(hasSetTextAction())[1].performTextInput("135790")
-            tap("设置并进入", scroll = false)
-            compose.waitUntil(45_000) { compose.onAllNodesWithText("添加药品").fetchSemanticsNodes().isNotEmpty() }
+            enterAdmin()
             tap("就医安排")
             compose.onNodeWithText("添加配药").assertIsDisplayed()
             compose.onNodeWithText("添加取药").assertDoesNotExist()
@@ -89,6 +91,64 @@ class MedicineManagementTest {
             runBlocking { store.update { original } }
             prefs.edit().clear().apply()
         }
+    }
+
+    @Test
+    fun bottleModeUsesWholeBottlesAndLooseUnitsForOpeningStockAndPickup() {
+        val context = compose.activity
+        assumeFalse(context.getSystemService(KeyguardManager::class.java).isDeviceSecure)
+        assumeFalse(AdminAccess(context).configured)
+        val prefs = context.getSharedPreferences("administrator", Context.MODE_PRIVATE)
+        val store = CareStore.get(context)
+        val original = runBlocking { store.load() }
+        check(original.attachments().isEmpty()) { "Run this test on an installation without personal attachments." }
+        try {
+            runBlocking { store.update { CareState(remindersEnabled = false) } }
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("page-TODAY").fetchSemanticsNodes().isNotEmpty() }
+            enterAdmin()
+            tap("添加药品")
+            val inputs = compose.onAllNodes(hasSetTextAction())
+            inputs[0].performTextInput("瓶装测试药")
+            inputs[1].performTextReplacement("粒")
+            compose.onNodeWithText("盒／板装").performScrollTo().assertIsSelected()
+            tap("瓶装")
+            compose.onNodeWithText("瓶装").assertIsSelected()
+            compose.onNodeWithText("每盒有几板（选填）").assertDoesNotExist()
+            inputs[2].performScrollTo().performTextInput("30")
+            inputs[3].performScrollTo().performTextInput("2")
+            inputs[4].performScrollTo().performTextInput("3")
+            tap("保存", scroll = false)
+            compose.waitUntil(15_000) { store.state.value?.medicines?.singleOrNull()?.stock?.label() == "63" }
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText("当前库存").fetchSemanticsNodes().isNotEmpty()
+            }
+            tap("关闭", scroll = false)
+            tab("RECORD")
+            compose.onNodeWithText("2 瓶 · 散装 3 粒").performScrollTo().assertIsDisplayed()
+            tap("记配药")
+            inputs[1].performTextInput("测试药房")
+            compose.onNode(hasText("瓶装测试药") and hasClickAction() and hasAnyAncestor(isDialog()))
+                .performScrollTo().performTouchInput { click() }
+            compose.onNodeWithText("整盒数量").assertDoesNotExist()
+            compose.onNodeWithText("散出的整板数量").assertDoesNotExist()
+            inputs[3].performScrollTo().performTextInput("1")
+            inputs[4].performScrollTo().performTextInput("2")
+            tap("确认入库", scroll = false)
+            compose.waitUntil(15_000) { store.state.value?.medicines?.singleOrNull()?.stock?.label() == "95" }
+            assertEquals(3L, store.state.value?.medicines?.singleOrNull()?.sealed?.bottles)
+        } finally {
+            runBlocking { store.update { original } }
+            prefs.edit().clear().apply()
+        }
+    }
+
+    private fun enterAdmin() {
+        tab("SETTINGS")
+        tap("管理员入口")
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("135790")
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("135790")
+        tap("设置并进入", scroll = false)
+        compose.waitUntil(45_000) { compose.onAllNodesWithText("添加药品").fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun tap(label: String, scroll: Boolean = true) {

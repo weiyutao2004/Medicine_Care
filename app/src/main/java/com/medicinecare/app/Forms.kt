@@ -154,15 +154,20 @@ private data class StockInput(
     val boxes: String = "",
     val blisters: String = "",
     val loose: String = "",
+    val bottles: String = "",
 ) : java.io.Serializable {
-    val blank: Boolean get() = boxes.isBlank() && blisters.isBlank() && loose.isBlank()
+    fun isBlank(packaging: Packaging): Boolean = loose.isBlank() &&
+        (packaging.blistersPerBox == null || boxes.isBlank()) &&
+        (packaging.unitsPerBlister == null || blisters.isBlank()) &&
+        (!packaging.isBottle || bottles.isBlank())
 
     fun count(packaging: Packaging): StockCount? {
         val boxCount = if (packaging.blistersPerBox == null) 0 else wholeCount(boxes) ?: return null
         val blisterCount = if (packaging.unitsPerBlister == null) 0 else wholeCount(blisters) ?: return null
+        val bottleCount = if (!packaging.isBottle) 0 else wholeCount(bottles) ?: return null
         val looseCount = if (loose.isBlank()) BigDecimal.ZERO else parseQuantity(loose) ?: return null
         if (looseCount.signum() < 0) return null
-        return StockCount(SealedStock(boxCount, blisterCount), looseCount)
+        return StockCount(SealedStock(boxCount, blisterCount, bottleCount), looseCount, bottled = packaging.isBottle)
     }
 
     private fun wholeCount(value: String): Long? =
@@ -171,21 +176,32 @@ private data class StockInput(
     companion object {
         fun from(medicine: Medicine) = StockInput(
             medicine.sealed.boxes.toString(), medicine.sealed.blisters.toString(), medicine.loose?.doseLabel().orEmpty(),
+            bottles = medicine.sealed.bottles.toString(),
         )
     }
 }
 
 @Composable
-private fun StockFields(packaging: Packaging, unit: String, input: StockInput, change: (StockInput) -> Unit) {
-    if (packaging.blistersPerBox != null) {
+private fun StockFields(
+    packaging: Packaging?,
+    unit: String,
+    input: StockInput,
+    bottleMode: Boolean = packaging?.isBottle == true,
+    change: (StockInput) -> Unit,
+) {
+    if (bottleMode) {
+        Field("整瓶数量", input.bottles, { change(input.copy(bottles = it)) }, number = true)
+    }
+    if (packaging?.blistersPerBox != null) {
         Field("整盒数量", input.boxes, { change(input.copy(boxes = it)) }, number = true)
     }
-    if (packaging.unitsPerBlister != null) {
+    if (packaging?.unitsPerBlister != null) {
         Field("散出的整板数量", input.blisters, { change(input.copy(blisters = it)) }, number = true)
     }
-    Field(if (packaging.unitsPerBlister == null) "数量（$unit）" else "散装数量（$unit）",
+    val packaged = bottleMode || packaging?.hasPackages == true
+    Field(if (packaged) "散装数量（$unit）" else "数量（$unit）",
         input.loose, { change(input.copy(loose = it)) }, number = true)
-    if (packaging.unitsPerBlister != null && !input.blank) {
+    if (packaging != null && packaging.hasPackages && !input.isBlank(packaging)) {
         input.count(packaging)?.let { Body("合计 ${it.total(packaging).label()} $unit") }
     }
 }
@@ -220,10 +236,12 @@ internal fun MedicineEditor(
     var name by rememberSaveable { mutableStateOf(previous?.name.orEmpty()) }
     var unit by rememberSaveable { mutableStateOf(previous?.unit ?: "片") }
     var stock by rememberSaveable { mutableStateOf(StockInput()) }
+    var bottleMode by rememberSaveable { mutableStateOf(previous?.packaging?.isBottle == true) }
     var units by rememberSaveable { mutableStateOf(previous?.packaging?.unitsPerBlister?.toString().orEmpty()) }
     var boards by rememberSaveable { mutableStateOf(previous?.packaging?.blistersPerBox?.toString().orEmpty()) }
-    val packaging = packagingInput(units, boards)
-    val hasSealedStock = previous != null && previous.sealed != SealedStock()
+    var unitsPerBottle by rememberSaveable { mutableStateOf(previous?.packaging?.unitsPerBottle?.toString().orEmpty()) }
+    val packaging = if (bottleMode) unitsPerBottle.trim().toIntOrNull()?.takeIf { it in 1..10_000 }
+        ?.let { Packaging(unitsPerBottle = it) } else packagingInput(units, boards)
     var threshold by rememberSaveable { mutableStateOf(previous?.threshold?.label().orEmpty()) }
     var planned by rememberSaveable { mutableStateOf(previous == null || previous.plan != null) }
     val original = previous?.plan
@@ -246,9 +264,9 @@ internal fun MedicineEditor(
         val ends = parseDate(end)
         error = when {
             name.isBlank() || unit.isBlank() -> "请填写药名和库存单位。"
-            packaging == null -> "请填写有效的每板数量和每盒板数。"
-            hasSealedStock && packaging != previous?.packaging -> "库存中仍有整盒或整板。请先盘点为实际包装状态，再修改规格。"
-            !stock.blank && opening == null -> "请输入有效的初始库存。"
+            packaging == null -> if (bottleMode) "每瓶数量请填写 1–10000 的整数。" else "请填写有效的每板数量和每盒板数。"
+            previous != null && !previous.canUsePackaging(packaging) -> PACKAGING_CHANGE_REQUIRES_COUNT
+            !stock.isBlank(packaging) && opening == null -> "请输入有效的初始库存。"
             threshold.isNotBlank() && (limit == null || limit.signum() < 0) -> "请输入有效的库存阈值。"
             planned && (schedule.isEmpty() || validTimes.size != schedule.size) -> "请为每个时段填写有效的时间。"
             planned && validTimes.distinct().size != validTimes.size -> "每个服药时间只能设置一次。"
@@ -269,9 +287,10 @@ internal fun MedicineEditor(
                 paused = original?.paused ?: false,
                 dosesByTime = amounts,
             ) else null
+            val validPackaging = requireNotNull(packaging)
             save(Medicine(medicineId, name.trim(), unit.trim(), previous?.stock, limit, plan,
-                requireNotNull(packaging), previous?.sealed ?: SealedStock(), media.items, previous?.archived ?: false),
-                opening?.takeUnless { stock.blank })
+                validPackaging, previous?.sealed ?: SealedStock(), media.items, previous?.archived ?: false),
+                opening?.takeUnless { stock.isBlank(validPackaging) })
         }
     }, confirmEnabled = !media.busy, error = error) {
         Field("药名", name, { name = it })
@@ -279,12 +298,20 @@ internal fun MedicineEditor(
         else Body("库存单位 · $unit")
         MediaFields(media)
         Title("药品包装")
-        Field("每板有几$unit（选填）", units, { units = it }, number = true)
-        Field("每盒有几板（选填）", boards, { boards = it }, number = true,
-            supporting = "填写包装规格后，可按整盒、散出的整板和散装数量盘点")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !bottleMode, onClick = { bottleMode = false }, label = { Text("盒／板装") })
+            FilterChip(selected = bottleMode, onClick = { bottleMode = true }, label = { Text("瓶装") })
+        }
+        if (bottleMode) {
+            Field("每瓶有几$unit", unitsPerBottle, { unitsPerBottle = it }, number = true)
+        } else {
+            Field("每板有几$unit（选填）", units, { units = it }, number = true)
+            Field("每盒有几板（选填）", boards, { boards = it }, number = true,
+                supporting = "填写包装规格后，可按整盒、散出的整板和散装数量盘点")
+        }
         if (previous == null) {
             Title("初始库存（选填）")
-            StockFields(packaging ?: Packaging(), unit, stock) { stock = it }
+            StockFields(packaging, unit, stock, bottleMode) { stock = it }
         }
         Field("低库存阈值（选填）", threshold, { threshold = it }, number = true, supporting = "剩余数量等于或低于阈值时提示")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -328,9 +355,13 @@ internal fun InventoryEditor(medicine: Medicine, close: () -> Unit, save: (Stock
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     CareDialog("盘点 · ${medicine.name}", close, confirm = {
         val count = input.count(medicine.packaging)
-        if (count == null) error = "整盒和整板请填非负整数，散装数量可以填小数。" else save(count)
+        if (count == null) {
+            error = if (medicine.packaging.isBottle) "整瓶请填非负整数，散装数量可以填小数。"
+                else "整盒和整板请填非负整数，散装数量可以填小数。"
+        } else save(count)
     }, error = error) {
-        if (medicine.packaging.unitsPerBlister != null) Body("整盒内的药板无需在整板一栏重复计数。")
+        if (medicine.packaging.isBottle) Body("已开瓶的药请计入散装数量。")
+        else if (medicine.packaging.unitsPerBlister != null) Body("整盒内的药板无需在整板一栏重复计数。")
         StockFields(medicine.packaging, medicine.unit, input) { input = it }
     }
 }
@@ -437,6 +468,7 @@ internal fun PickupEditor(medicines: List<Medicine>, form: Sheet.PickupForm, clo
                 boxes = count?.sealed?.boxes?.toString().orEmpty(),
                 blisters = count?.sealed?.blisters?.toString().orEmpty(),
                 loose = (count?.loose ?: line.amount).doseLabel(),
+                bottles = count?.sealed?.bottles?.toString().orEmpty(),
             )
         } ?: form.medicineId?.let { mapOf(it to StockInput()) }.orEmpty()
     }

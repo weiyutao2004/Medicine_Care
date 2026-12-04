@@ -81,7 +81,7 @@ private fun StockTable(state: CareState, today: LocalDate) {
                         if (amount == null) Body("库存待登记")
                         else {
                             Title("${amount.doseLabel()} ${medicine.unit}")
-                            if (medicine.packaging.unitsPerBlister != null) {
+                            if (medicine.packaging.hasPackages) {
                                 Body(medicine.countedStock().label(medicine.unit))
                             }
                         }
@@ -372,7 +372,7 @@ internal fun PickupRecordDetail(pickup: Pickup, state: CareState, close: () -> U
         pickup.lines.forEach { line ->
             val medicine = state.medicine(line.medicineId)
             Body("${medicine.name} · ${line.amount.label()} ${medicine.unit}")
-            line.packages?.takeIf { it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
+            line.packages?.takeIf { it.bottled || it.sealed != SealedStock() }?.let { Body(it.label(medicine.unit)) }
         }
         AttachmentGallery(pickup.attachments)
         if (model.isAdmin) {
