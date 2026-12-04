@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -227,11 +228,13 @@ class MedicineManagementTest {
             val otherHandle = compose.onNodeWithContentDescription("拖动${first.name}")
             val dragDistance = otherHandle.fetchSemanticsNode().positionInRoot.y -
                 dragHandle.fetchSemanticsNode().positionInRoot.y
-            dragHandle.performTouchInput { down(center) }
-            Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout().toLong() + 200L)
             dragHandle.performTouchInput {
-                moveTo(center + Offset(0f, dragDistance))
-                up()
+                val hold = viewConfiguration.longPressTimeoutMillis + 200L
+                val movement = 240L
+                swipe(curve = { time ->
+                    val fraction = ((time - hold).toFloat() / movement).coerceIn(0f, 1f)
+                    center + Offset(0f, dragDistance * fraction)
+                }, durationMillis = hold + movement, keyTimes = listOf(hold))
             }
             tap("保存排序", scroll = false)
             compose.waitUntil(15_000) { store.state.value?.medicines?.firstOrNull()?.id == first.id }
