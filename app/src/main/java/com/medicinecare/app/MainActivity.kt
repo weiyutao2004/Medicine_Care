@@ -344,8 +344,8 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
     LaunchedEffect(model.error, model.sheet != null) {
         val error = model.error ?: return@LaunchedEffect
         if (model.sheet == null) {
-            snackbar.showSnackbar(error)
             model.clearError()
+            notify(error)
         }
     }
 

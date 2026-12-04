@@ -68,6 +68,10 @@ jobs:
 
           reports = Path('app/build/outputs/androidTest-results/connected').rglob('TEST-*.xml')
           cases = [case for report in reports for case in ElementTree.parse(report).iter('testcase')]
+          failures = sum(case.find('failure') is not None for case in cases)
+          skipped = sum(case.find('skipped') is not None for case in cases)
+          passed = len(cases) - failures - skipped
+          print(f'::notice::Android UI tests: {passed} passed, {failures} failed, {skipped} skipped.')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
               for case in cases:
                   name = case.attrib['name']

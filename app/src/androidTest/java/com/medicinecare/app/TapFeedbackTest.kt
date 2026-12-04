@@ -36,6 +36,7 @@ class TapFeedbackTest {
     fun seed() = runBlocking {
         store = CareStore.get(compose.activity)
         original = store.load()
+        check(original.attachments().isEmpty()) { "Run these UI tests on an installation without personal attachments." }
         val now = LocalDateTime.now()
         medicine = Medicine(name = "交互测试药", unit = "片",
             plan = Plan(dose = BigDecimal.ONE, times = listOf(now.toLocalTime().withSecond(0).withNano(0)), start = now.toLocalDate()))
@@ -66,7 +67,11 @@ class TapFeedbackTest {
         visible("新增就诊")
         tap("保存")
         visible("请填写医院及有效的就诊日期。")
-        tap("取消")
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("测试诊所")
+        tap("保存")
+        waitFor("就诊详情")
+        visible("测试诊所")
+        tap("关闭")
 
         tap("记配药")
         visible("登记配药入库")
@@ -86,6 +91,7 @@ class TapFeedbackTest {
         visible("暂无记录")
         tap("全部")
         compose.onNodeWithText("全部").assertIsSelected()
+        visible("测试诊所")
         tab("SETTINGS")
         tap("管理员入口")
         compose.onAllNodesWithText("管理员口令", substring = true).onFirst().assertExists()
@@ -124,10 +130,7 @@ class TapFeedbackTest {
         compose.waitUntil(15_000) {
             store.state.value?.medicine(medicine.id)?.stock?.compareTo(BigDecimal("11.5")) == 0
         }
-        compose.waitUntil(15_000) {
-            compose.onAllNodesWithText("配药详情").fetchSemanticsNodes().isNotEmpty()
-        }
-        visible("配药详情")
+        waitFor("配药详情")
         visible("测试药房")
         assertEquals(1, store.state.value?.pickups?.size)
     }
@@ -144,6 +147,13 @@ class TapFeedbackTest {
     }
 
     private fun visible(label: String) = compose.onNodeWithText(label).assertIsDisplayed()
+
+    private fun waitFor(label: String) {
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+        }
+        visible(label)
+    }
 
     private fun dialogTitle(label: String) =
         compose.onNode(hasText(label) and hasAnyAncestor(isDialog())).assertIsDisplayed()
