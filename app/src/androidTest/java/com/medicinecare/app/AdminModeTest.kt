@@ -27,6 +27,7 @@ class AdminModeTest {
         val prefs = context.getSharedPreferences("administrator", Context.MODE_PRIVATE)
         val store = CareStore.get(context)
         val originalSymptoms = runBlocking { store.load().symptoms }
+        val symptomText = "测试病情 ${id().take(8)}"
         try {
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithTag("page-TODAY").fetchSemanticsNodes().isNotEmpty()
@@ -34,16 +35,16 @@ class AdminModeTest {
             compose.onNodeWithTag("tab-RECORD").performClick()
             compose.onNodeWithText("记不舒服").performClick()
             compose.onNodeWithText("开始录音").assertExists()
-            compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextInput("测试病情内容")
+            compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextInput(symptomText)
             compose.onNodeWithText("保存").performClick()
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithText("病情详情").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("测试病情内容").assertExists()
+            compose.onNodeWithText(symptomText).assertExists()
             compose.onNodeWithText("更正记录").assertDoesNotExist()
             compose.onNodeWithText("关闭").performClick()
             compose.onNodeWithTag("tab-LOG").performClick()
-            compose.onNodeWithText("测试病情内容").assertExists()
+            compose.onNodeWithText(symptomText).assertExists()
 
             compose.onNodeWithTag("tab-SETTINGS").performClick()
             compose.onNodeWithText("添加药品").assertDoesNotExist()
