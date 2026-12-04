@@ -41,22 +41,27 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 
+@Serializable
 internal data class AlarmSession(
-    val id: String,
     val detail: String,
-    val count: Int,
     val privateDetails: Boolean,
     val test: Boolean,
-)
+    val doses: List<AlarmDose> = emptyList(),
+    val confirmOnDismiss: Boolean = false,
+    val token: String = id(),
+) {
+    val id get() = doses.firstOrNull()?.id.orEmpty()
+    val count get() = doses.size
+    val confirmsDose get() = confirmOnDismiss && !test && doses.isNotEmpty()
+    val dismissLabel get() = if (confirmsDose) "关闭并确认服药" else "关闭闹钟"
+}
 
 internal object MedicationAlarm {
     const val DISMISS = "com.medicinecare.app.DISMISS_MEDICATION_ALARM"
-    const val SESSION_ID = "dose-id"
-    private const val DETAIL = "dose-detail"
-    private const val COUNT = "dose-count"
-    private const val PRIVATE = "private-details"
-    private const val TEST = "test-alarm"
+    const val SESSION_TOKEN = "alarm-token"
+    private const val SESSION = "alarm-session"
     const val NOTIFICATION_ID = 8421
     const val CHANNEL = "medication-alarm"
 
@@ -67,11 +72,7 @@ internal object MedicationAlarm {
 
     fun start(context: Context, session: AlarmSession): Boolean = try {
         val intent = Intent(context, MedicationAlarmService::class.java)
-            .putExtra(SESSION_ID, session.id)
-            .putExtra(DETAIL, session.detail)
-            .putExtra(COUNT, session.count)
-            .putExtra(PRIVATE, session.privateDetails)
-            .putExtra(TEST, session.test)
+            .putExtra(SESSION, careJson.encodeToString(AlarmSession.serializer(), session))
         ContextCompat.startForegroundService(context, intent)
         true
     } catch (_: IllegalStateException) {
@@ -80,15 +81,21 @@ internal object MedicationAlarm {
         false
     }
 
-    fun read(intent: Intent): AlarmSession? = intent.getStringExtra(SESSION_ID)?.let {
-        AlarmSession(it, intent.getStringExtra(DETAIL).orEmpty(), intent.getIntExtra(COUNT, 1),
-            intent.getBooleanExtra(PRIVATE, false), intent.getBooleanExtra(TEST, false))
+    fun read(intent: Intent): AlarmSession? = intent.getStringExtra(SESSION)?.let {
+        runCatching { careJson.decodeFromString(AlarmSession.serializer(), it) }.getOrNull()
     }
+
+    fun dismissIntent(context: Context, session: AlarmSession): Intent =
+        Intent(context, ReminderReceiver::class.java).setAction(DISMISS)
+            .setData("medicinecare://alarm/${session.token}".toUri())
+            .putExtra(SESSION_TOKEN, session.token)
 
     // Android matches stopService by the explicit component, regardless of the Intent instance.
     @android.annotation.SuppressLint("ImplicitSamInstance")
-    fun stop(context: Context, id: String? = null) {
-        if (id == null || active.value?.id == id) context.stopService(Intent(context, MedicationAlarmService::class.java))
+    fun stop(context: Context, token: String? = null) {
+        if (token != null && active.value?.token != token) return
+        publish(null)
+        context.stopService(Intent(context, MedicationAlarmService::class.java))
     }
 
     fun notification(context: Context, session: AlarmSession): Notification {
@@ -101,9 +108,7 @@ internal object MedicationAlarm {
             Intent(context, MedicationAlarmActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val dismiss = PendingIntent.getBroadcast(context, 0,
-            Intent(context, ReminderReceiver::class.java).setAction(DISMISS).putExtra(SESSION_ID, session.id),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val dismiss = PendingIntent.getBroadcast(context, 0, dismissIntent(context, session), PendingIntent.FLAG_IMMUTABLE)
         val notice = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_reminder)
             .setContentTitle(if (session.test) "测试服药闹钟" else "服药时间到了")
@@ -113,7 +118,7 @@ internal object MedicationAlarm {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setContentIntent(display)
-            .addAction(0, "关闭闹钟", dismiss)
+            .addAction(0, session.dismissLabel, dismiss)
         if (AlarmPreferences.canShowOnLockScreen(context)) notice.setFullScreenIntent(display, true)
         return notice.build()
     }
@@ -230,11 +235,10 @@ class MedicationAlarmActivity : ComponentActivity() {
             val alarm = session
             LaunchedEffect(alarm) { if (alarm == null) finish() }
             if (alarm != null) {
-                val dismiss = {
-                    MedicationAlarm.stop(this@MedicationAlarmActivity, alarm.id)
+                BackHandler {
+                    MedicationAlarm.stop(this@MedicationAlarmActivity, alarm.token)
                     finish()
                 }
-                BackHandler(onBack = dismiss)
                 MaterialTheme(colorScheme = careColors) {
                     Column(
                         Modifier.fillMaxSize().background(paper).safeDrawingPadding().padding(28.dp),
@@ -247,10 +251,13 @@ class MedicationAlarmActivity : ComponentActivity() {
                         val detail = if (!alarm.privateDetails && !locked && alarm.count == 1) alarm.detail
                             else if (alarm.test) "锁屏闹钟测试" else "有 ${alarm.count} 项用药提醒"
                         Body(detail)
-                        Button(onClick = dismiss) { Text("关闭闹钟") }
+                        Button(onClick = {
+                            sendBroadcast(MedicationAlarm.dismissIntent(this@MedicationAlarmActivity, alarm))
+                            finish()
+                        }) { Text(alarm.dismissLabel) }
                         if (!alarm.test) {
                             OutlinedButton(onClick = {
-                                MedicationAlarm.stop(this@MedicationAlarmActivity, alarm.id)
+                                MedicationAlarm.stop(this@MedicationAlarmActivity, alarm.token)
                                 val target = Intent(this@MedicationAlarmActivity, MainActivity::class.java)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                                 target.putExtra(ReminderScheduler.EXTRA_ID, if (alarm.count == 1) alarm.id else "")

@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 
@@ -53,6 +55,22 @@ internal fun MedicationAlarmSettings(
             })
         }
         if (!state.remindersEnabled) Body("系统提醒已关闭，服药计划暂时不会触发闹钟。")
+        Row(Modifier.fillMaxWidth().toggleable(
+            value = alarm.confirmOnDismiss,
+            role = Role.Checkbox,
+            onValueChange = { enabled ->
+                model.runAdminOperation {
+                    AlarmPreferences.setConfirmOnDismiss(context, enabled)
+                    alarm = AlarmPreferences.read(context)
+                }
+            },
+        ).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Checkbox(checked = alarm.confirmOnDismiss, onCheckedChange = null)
+            Text("关闭服药闹钟时确认服药")
+        }
+        Body(if (alarm.confirmOnDismiss) "点「关闭并确认服药」会按本次响铃的计划剂量记录并扣减库存。"
+            else "关闭闹钟后，请手动确认服药。")
         Body("铃声 · ${alarm.soundName ?: "系统默认闹钟铃声"}")
         Body(
             when {
@@ -72,13 +90,12 @@ internal fun MedicationAlarmSettings(
                 }) { Text("恢复默认铃声") }
             }
             TextButton(onClick = {
-                if (!MedicationAlarm.start(context, AlarmSession("test-alarm", "正在测试铃声",
-                        1, privateDetails = false, test = true))) {
+                if (!MedicationAlarm.start(context, AlarmSession("正在测试铃声", privateDetails = false, test = true))) {
                     notify("无法启动闹钟，请检查系统权限后重试。")
                 }
             }, enabled = activeAlarm == null) { Text("试响 15 秒") }
-            if (activeAlarm?.test == true) {
-                TextButton(onClick = { MedicationAlarm.stop(context, "test-alarm") }) { Text("停止试响") }
+            activeAlarm?.takeIf { it.test }?.let { trial ->
+                TextButton(onClick = { MedicationAlarm.stop(context, trial.token) }) { Text("停止试响") }
             }
             if (!fullScreen && Build.VERSION.SDK_INT >= 34) {
                 TextButton(onClick = {

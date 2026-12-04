@@ -11,6 +11,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -84,11 +87,13 @@ internal object ReminderScheduler {
         val due = Instant.ofEpochMilli(scheduled).atZone(zone).toLocalDateTime()
         val through = maxOf(now, due)
         val reminders = state.remindersBetween(maxOf(due, through.minusHours(12)), through)
-        val ringing = if (AlarmPreferences.read(context).enabled) reminders.filter {
+        val settings = AlarmPreferences.read(context)
+        val ringing = if (settings.enabled) reminders.filter {
             it.kind == ReminderKind.DOSE && it.at >= through.minusMinutes(15)
         } else emptyList()
         val started = ringing.firstOrNull()?.let {
-            MedicationAlarm.start(context, AlarmSession(it.id, it.detail, ringing.size, state.deviceLockEnabled, test = false))
+            MedicationAlarm.start(context, AlarmSession(it.detail, state.deviceLockEnabled, test = false,
+                doses = ringing.mapNotNull(Reminder::dose), confirmOnDismiss = settings.confirmOnDismiss))
         } ?: false
         reminders.filterNot { started && it in ringing }.forEach { show(context, it) }
         refresh(context, state, through.plusSeconds(1), replaceOverdue = true)
@@ -142,24 +147,55 @@ internal object ReminderScheduler {
 
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == MedicationAlarm.DISMISS) {
-            intent.getStringExtra(MedicationAlarm.SESSION_ID)?.let { MedicationAlarm.stop(context, it) }
-            return
-        }
+        val dismissed = if (intent.action == MedicationAlarm.DISMISS) {
+            val token = intent.getStringExtra(MedicationAlarm.SESSION_TOKEN)
+            val session = MedicationAlarm.active.value?.takeIf { it.token == token } ?: return
+            MedicationAlarm.stop(context, session.token)
+            if (!session.confirmsDose || !AlarmPreferences.read(context).confirmOnDismiss) return
+            session
+        } else null
         val result = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val store = CareStore.get(context)
-                if (intent.action == ReminderScheduler.ACTION_ALARM) {
+                if (dismissed != null) {
+                    confirmDoses(context, store, dismissed)
+                } else if (intent.action == ReminderScheduler.ACTION_ALARM) {
                     store.deliverReminders(intent.getLongExtra(ReminderScheduler.EXTRA_TIME, 0))
                 } else {
                     store.resetReminders()
                 }
             } catch (failure: Exception) {
-                android.util.Log.e("MedicineCare", "Could not restore reminders", failure)
+                android.util.Log.e("MedicineCare", "Could not process medication reminder", failure)
+                if (dismissed != null) toast(context, "服药记录保存失败，请在「今天」手动确认。")
             } finally {
                 result.finish()
             }
         }
+    }
+
+    private suspend fun confirmDoses(context: Context, store: CareStore, session: AlarmSession) {
+        val now = LocalDateTime.now()
+        var confirmation: AlarmConfirmation? = null
+        val saved = store.update { state ->
+            state.confirmAlarmDoses(session.doses, now).also { confirmation = it }.state
+        }
+        val outcome = requireNotNull(confirmation)
+        for (task in outcome.insufficient) {
+            ReminderScheduler.show(context, Reminder(task.id, ReminderKind.DOSE, now, "服药待确认",
+                "${saved.medicine(task.medicineId).name}库存不足，请核对数量后手动确认。"))
+        }
+        val message = when {
+            outcome.insufficient.isNotEmpty() && outcome.confirmed > 0 ->
+                "已确认 ${outcome.confirmed} 项服药，另有 ${outcome.insufficient.size} 项库存不足。"
+            outcome.insufficient.isNotEmpty() -> "库存不足，请核对数量后手动确认。"
+            outcome.confirmed > 0 -> "已确认 ${outcome.confirmed} 项服药"
+            else -> "本次闹钟没有待确认的服药任务。"
+        }
+        toast(context, message)
+    }
+
+    private fun toast(context: Context, message: String) {
+        Handler(Looper.getMainLooper()).post { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
     }
 }

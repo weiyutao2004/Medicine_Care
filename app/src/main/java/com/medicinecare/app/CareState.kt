@@ -188,6 +188,12 @@ internal data class CareState(
 
     fun medicine(medicineId: String): Medicine = medicines.first { it.id == medicineId }
 
+    fun doseTask(taskId: String): DoseTask? {
+        doses[taskId]?.let { return it.task }
+        val date = taskId.split('/').getOrNull(2)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        return date?.let { tasksOn(it).firstOrNull { task -> task.id == taskId } }
+    }
+
     fun tasksOn(date: LocalDate): List<DoseTask> {
         val scheduled = medicines.flatMap { medicine ->
             val plan = medicine.plan

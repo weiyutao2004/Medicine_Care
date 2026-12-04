@@ -5,6 +5,6 @@ import android.content.Context
 import android.content.Intent
 
 @Suppress("DEPRECATION")
-internal fun lockIntent(context: Context): Intent? =
+internal fun lockIntent(context: Context, title: String = "设置管理员口令"): Intent? =
     context.getSystemService(KeyguardManager::class.java)
-        .createConfirmDeviceCredentialIntent("设置管理员口令", "请验证手机锁屏密码、图案或 PIN")
+        .createConfirmDeviceCredentialIntent(title, "请验证手机锁屏密码、图案或 PIN")

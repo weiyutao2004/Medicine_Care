@@ -11,19 +11,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-internal data class AlarmSettings(val enabled: Boolean, val soundName: String?)
+internal data class AlarmSettings(val enabled: Boolean, val soundName: String?, val confirmOnDismiss: Boolean)
 
 internal object AlarmPreferences {
     private const val ENABLED = "enabled"
     private const val SOUND = "sound"
     private const val NAME = "sound-name"
+    private const val CONFIRM_ON_DISMISS = "confirm-on-dismiss"
     private val soundFilename = Regex("alarm-[0-9]+\\.audio")
 
     private fun preferences(context: Context) =
         context.getSharedPreferences("medication-alarm", Context.MODE_PRIVATE)
 
     fun read(context: Context): AlarmSettings = preferences(context).let {
-        AlarmSettings(it.getBoolean(ENABLED, true), it.getString(NAME, null))
+        AlarmSettings(it.getBoolean(ENABLED, true), it.getString(NAME, null), it.getBoolean(CONFIRM_ON_DISMISS, false))
+    }
+
+    fun setConfirmOnDismiss(context: Context, enabled: Boolean) {
+        preferences(context).edit { putBoolean(CONFIRM_ON_DISMISS, enabled) }
     }
 
     fun enable(context: Context, enabled: Boolean) {

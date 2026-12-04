@@ -3,6 +3,7 @@
 package com.medicinecare.app
 
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -36,7 +37,6 @@ import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 import java.time.LocalDateTime
 
 class MainActivity : ComponentActivity() {
@@ -102,26 +102,51 @@ internal class CareViewModel(private val application: Application) : AndroidView
         backgroundAt = null
     }
 
-    fun enterAdmin(secret: String, confirmation: String?, ownerVerified: Boolean) {
+    fun enterAdmin(secret: String, confirmation: String?, ownerVerified: Boolean) = authenticate(
+        "暂时无法验证口令，请重试。",
+        { access.enter(secret, confirmation, ownerVerified) },
+    ) {
+        if (sheet == Sheet.AdminLogin) {
+            isAdmin = true
+            sheet = null
+            tab = Tab.SETTINGS
+        }
+    }
+
+    fun beginAdminRecovery() {
+        if (sheet != Sheet.AdminLogin || !adminConfigured || authenticating) return
+        authError = null
+        sheet = Sheet.AdminRecovery
+    }
+
+    fun resetAdmin(secret: String, confirmation: String, deviceVerified: Boolean,
+                   deliberateConfirmation: Boolean, completed: () -> Unit) {
+        if (sheet != Sheet.AdminRecovery) return
+        val deviceSecure = application.getSystemService(KeyguardManager::class.java).isDeviceSecure
+        authenticate("暂时无法重设口令，请重试。", {
+            access.reset(secret, confirmation, if (deviceSecure) deviceVerified else deliberateConfirmation)
+        }) {
+            isAdmin = false
+            sheet = null
+            tab = Tab.SETTINGS
+            completed()
+        }
+    }
+
+    private fun authenticate(message: String, action: () -> Unit, completed: () -> Unit) {
         if (authenticating) return
         authenticating = true
         authError = null
         viewModelScope.launch {
             try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    access.enter(secret, confirmation, ownerVerified)
-                }
-                if (sheet == Sheet.AdminLogin) {
-                    isAdmin = true
-                    sheet = null
-                    tab = Tab.SETTINGS
-                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { action() }
+                completed()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: IllegalArgumentException) {
                 authError = failure.message
             } catch (_: Exception) {
-                authError = "暂时无法验证口令，请重试。"
+                authError = message
             } finally {
                 authenticating = false
             }
@@ -244,8 +269,7 @@ internal class CareViewModel(private val application: Application) : AndroidView
         when (kind) {
             ReminderKind.DOSE.name -> {
                 tab = Tab.TODAY
-                val day = id.split('/').getOrNull(2)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                val task = state.doses[id]?.task ?: day?.let { date -> state.tasksOn(date).firstOrNull { it.id == id } }
+                val task = state.doseTask(id)
                 if (task != null && (isAdmin || state.doses[id]?.status !in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED)) &&
                     !state.medicine(task.medicineId).archived) sheet = Sheet.DoseForm(task.medicineId, task)
             }
@@ -301,6 +325,7 @@ internal sealed interface Sheet {
     data object ChooseMedicine : Sheet
     data object BrowseMedicines : Sheet
     data object AdminLogin : Sheet
+    data object AdminRecovery : Sheet
     data class EventForm(val kind: EventKind, val item: CareEvent? = null, val suggestedTitle: String = "") : Sheet
 }
 
@@ -391,6 +416,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
         when (val open = model.sheet) {
             null -> Unit
             Sheet.AdminLogin -> AdminLoginDialog(model, close)
+            Sheet.AdminRecovery -> AdminRecoveryDialog(model, close) { notify("管理员口令已重设") }
             Sheet.ChooseMedicine, Sheet.BrowseMedicines -> CareDialog(
                 if (open == Sheet.ChooseMedicine) "选择要补记的药" else "查看药品", close,
             ) {

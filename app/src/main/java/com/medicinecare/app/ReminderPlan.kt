@@ -1,5 +1,10 @@
+@file:UseContextualSerialization(BigDecimal::class, LocalDateTime::class)
+
 package com.medicinecare.app
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.UseContextualSerialization
+import java.math.BigDecimal
 import java.time.LocalDateTime
 
 internal enum class ReminderKind { DOSE, EVENT, LOW_STOCK, TEST }
@@ -10,7 +15,35 @@ internal data class Reminder(
     val at: LocalDateTime,
     val title: String,
     val detail: String,
+    val dose: AlarmDose? = null,
 )
+
+@Serializable
+internal data class AlarmDose(val id: String, val at: LocalDateTime, val amount: BigDecimal)
+
+internal data class AlarmConfirmation(val state: CareState, val confirmed: Int, val insufficient: List<DoseTask>)
+
+internal fun CareState.confirmAlarmDoses(doses: List<AlarmDose>, now: LocalDateTime): AlarmConfirmation {
+    var updated = this
+    var confirmed = 0
+    val insufficient = mutableListOf<DoseTask>()
+    for (dose in doses) {
+        val record = updated.doses[dose.id]
+        if (record != null && record.status != DoseStatus.SNOOZED) continue
+        val task = updated.doseTask(dose.id) ?: continue
+        val medicine = updated.medicine(task.medicineId)
+        val due = record?.snoozedUntil ?: task.scheduled
+        if (medicine.archived || medicine.plan?.paused != false || due != dose.at || due > now ||
+            task.amount.compareTo(dose.amount) != 0) continue
+        if (medicine.stock != null && medicine.stock < dose.amount) {
+            insufficient.add(task)
+        } else {
+            updated = updated.take(task, dose.amount, now, now)
+            confirmed++
+        }
+    }
+    return AlarmConfirmation(updated, confirmed, insufficient)
+}
 
 internal fun CareState.remindersBetween(from: LocalDateTime, through: LocalDateTime): List<Reminder> {
     if (!remindersEnabled || through < from) return emptyList()
@@ -39,4 +72,5 @@ internal fun CareState.nextReminderAt(now: LocalDateTime): LocalDateTime? {
 }
 
 private fun DoseTask.doseReminder(medicine: Medicine, at: LocalDateTime) =
-    Reminder(id, ReminderKind.DOSE, at, "用药提醒", "${medicine.name} · ${amount.doseLabel()} ${medicine.unit}")
+    Reminder(id, ReminderKind.DOSE, at, "用药提醒", "${medicine.name} · ${amount.doseLabel()} ${medicine.unit}",
+        AlarmDose(id, at, amount))

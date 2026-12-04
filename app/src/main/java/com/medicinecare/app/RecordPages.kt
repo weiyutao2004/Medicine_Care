@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.KeyguardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -13,6 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -151,7 +155,7 @@ internal fun AdminLoginDialog(model: CareViewModel, close: () -> Unit) {
     var repeat by remember { mutableStateOf("") }
     CareDialog(
         title = if (setup) "设置管理员口令" else "验证管理员口令",
-        close = close,
+        close = { if (!model.authenticating) close() },
         confirm = {
             model.enterAdmin(secret, repeat.takeIf { setup }, verified)
             secret = ""
@@ -169,6 +173,74 @@ internal fun AdminLoginDialog(model: CareViewModel, close: () -> Unit) {
             if (setup) Body("口令至少 6 位，用于更改药品计划、历史记录和设置。")
             PasswordInput("管理员口令", secret) { secret = it }
             if (setup) PasswordInput("再次输入", repeat) { repeat = it }
+        }
+        if (!setup) TextButton(onClick = model::beginAdminRecovery, enabled = !model.authenticating) {
+            Text("忘记口令")
+        }
+        if (model.authenticating) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+internal fun AdminRecoveryDialog(model: CareViewModel, close: () -> Unit, completed: () -> Unit) {
+    val context = LocalContext.current
+    val deviceSecure = context.getSystemService(KeyguardManager::class.java).isDeviceSecure
+    var deviceVerified by remember { mutableStateOf(false) }
+    var held by remember { mutableStateOf(false) }
+    var confirmed by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    var secret by remember { mutableStateOf("") }
+    var repeat by remember { mutableStateOf("") }
+    val owner = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        deviceVerified = it.resultCode == Activity.RESULT_OK
+    }
+    val verified = if (deviceSecure) deviceVerified else confirmed
+    CareDialog(
+        title = "重设管理员口令",
+        close = { if (!model.authenticating) close() },
+        confirm = if (verified) ({ model.resetAdmin(secret, repeat, deviceVerified, confirmed, completed) }) else null,
+        confirmLabel = "保存新口令",
+        confirmEnabled = !model.authenticating && secret.isNotBlank() && repeat.isNotBlank(),
+        error = model.authError ?: hint,
+    ) {
+        Body("重设后可以继续使用原来的用药、就诊和库存记录。")
+        when {
+            verified -> {
+                Body("新口令至少 6 位。保存后可用新口令进入管理。")
+                PasswordInput("新管理员口令", secret) { secret = it }
+                PasswordInput("再次输入新口令", repeat) { repeat = it }
+            }
+            deviceSecure -> {
+                Body("使用当前手机的锁屏 PIN、密码或图案验证。")
+                OutlinedButton(onClick = {
+                    val intent = lockIntent(context, "重设管理员口令")
+                    if (intent != null) owner.launch(intent)
+                    else hint = "暂时无法打开手机锁屏验证，请重新打开恢复页面。"
+                }) { Text("验证手机锁屏凭据") }
+            }
+            held -> {
+                Body("确认后可以设置新管理员口令，原口令将失效。")
+                Button(onClick = { confirmed = true }) { Text("确认重设") }
+            }
+            else -> {
+                Body("这台手机未设置锁屏。请按住下方按钮 3 秒，再确认重设。")
+                val configuration = LocalViewConfiguration.current
+                val holdConfiguration = remember(configuration) {
+                    object : ViewConfiguration by configuration {
+                        override val longPressTimeoutMillis = 3_000L
+                    }
+                }
+                CompositionLocalProvider(LocalViewConfiguration provides holdConfiguration) {
+                    OutlinedCard(Modifier.fillMaxWidth().combinedClickable(
+                        role = Role.Button,
+                        onClick = { hint = "请按住按钮 3 秒。" },
+                        onLongClick = { held = true; hint = null },
+                        onLongClickLabel = "开始重设口令",
+                    )) {
+                        Text("按住 3 秒开始重设", Modifier.padding(14.dp))
+                    }
+                }
+            }
         }
         if (model.authenticating) LinearProgressIndicator(Modifier.fillMaxWidth())
     }

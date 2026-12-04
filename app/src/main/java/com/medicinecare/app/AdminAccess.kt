@@ -15,18 +15,10 @@ internal class AdminAccess(context: Context) {
 
     @Synchronized
     fun enter(secret: String, repeat: String?, ownerVerified: Boolean) {
-        require(secret.length in 6..64 && secret.none { it.isISOControl() } && secret.isNotBlank()) {
-            "请输入 6–64 位管理员口令。"
-        }
+        validate(secret)
         if (!configured) {
             require(ownerVerified) { "请先用手机锁屏凭据验证。" }
-            require(secret == repeat) { "两次输入的口令不一致。" }
-            val salt = ByteArray(24).also(SecureRandom()::nextBytes)
-            prefs.edit(commit = true) {
-                putString("salt", encode(salt))
-                putString("verifier", encode(derive(secret, salt)))
-            }
-            check(configured)
+            save(secret, repeat)
             return
         }
         val now = System.currentTimeMillis()
@@ -42,6 +34,31 @@ internal class AdminAccess(context: Context) {
             throw IllegalArgumentException("管理员口令不正确。")
         }
         prefs.edit { remove("failures"); remove("retry-after") }
+    }
+
+    @Synchronized
+    fun reset(secret: String, repeat: String, recoveryConfirmed: Boolean) {
+        require(configured && recoveryConfirmed) { "请先完成口令恢复验证。" }
+        validate(secret)
+        save(secret, repeat)
+    }
+
+    private fun validate(secret: String) {
+        require(secret.length in 6..64 && secret.none { it.isISOControl() } && secret.isNotBlank()) {
+            "请输入 6–64 位管理员口令。"
+        }
+    }
+
+    private fun save(secret: String, repeat: String?) {
+        require(secret == repeat) { "两次输入的口令不一致。" }
+        val salt = ByteArray(24).also(SecureRandom()::nextBytes)
+        val verifier = derive(secret, salt)
+        check(prefs.edit()
+            .putString("salt", encode(salt))
+            .putString("verifier", encode(verifier))
+            .remove("failures")
+            .remove("retry-after")
+            .commit())
     }
 
     private fun derive(secret: String, salt: ByteArray): ByteArray {

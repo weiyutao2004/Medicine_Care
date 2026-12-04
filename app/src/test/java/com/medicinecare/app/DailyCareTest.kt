@@ -57,4 +57,29 @@ class DailyCareTest {
         assertEquals("20", corrected.medicine(medicine.id).stock?.label())
         assertEquals("18", corrected.deletePickup(pickup.id, now).medicine(medicine.id).stock?.label())
     }
+
+    @Test
+    fun alarmConfirmsOnlyItsDueDosesAndDeductsEachOnce() {
+        val morning = LocalTime.of(8, 0)
+        val at = now.toLocalDate().atTime(morning)
+        val half = BigDecimal("0.5")
+        val scheduled = medicine.copy(plan = plan.copy(dosesByTime = mapOf(morning to half)))
+        val shortage = Medicine(name = "库存不足", unit = "片", stock = BigDecimal.ZERO, plan = plan)
+        val state = example.saveMedicine(scheduled).saveMedicine(shortage)
+        val doses = state.remindersBetween(at, at).mapNotNull(Reminder::dose)
+        val result = state.confirmAlarmDoses(doses, at.plusMinutes(1))
+        val confirmed = result.state.doses.values.single()
+        assertEquals(1, result.confirmed)
+        assertEquals(shortage.id, result.insufficient.single().medicineId)
+        assertEquals(half, confirmed.amount)
+        assertEquals(at.plusMinutes(1), confirmed.actual)
+        assertEquals("17.5", result.state.medicine(medicine.id).stock?.label())
+        assertEquals(result.state, result.state.confirmAlarmDoses(doses, now).state)
+
+        val target = doses.single { it.id == confirmed.task.id }
+        val delayed = state.snooze(confirmed.task, at)
+        assertEquals(delayed, delayed.confirmAlarmDoses(listOf(target), now).state)
+        val edited = state.saveMedicine(medicine)
+        assertEquals(edited, edited.confirmAlarmDoses(listOf(target), now).state)
+    }
 }
