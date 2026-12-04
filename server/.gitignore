@@ -1,0 +1,4 @@
+.env
+publish-code
+data/
+__pycache__/

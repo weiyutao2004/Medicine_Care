@@ -1,0 +1,29 @@
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    volumes:
+      - relay-data:/data
+    secrets:
+      - medicine_publish_code
+  https:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - relay
+    environment:
+      MEDICINE_DOMAIN: ${MEDICINE_DOMAIN:?Set MEDICINE_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls-data:/data
+      - tls-config:/config
+secrets:
+  medicine_publish_code:
+    file: ./publish-code
+volumes:
+  relay-data:
+  tls-data:
+  tls-config:

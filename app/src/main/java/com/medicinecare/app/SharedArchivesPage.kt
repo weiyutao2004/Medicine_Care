@@ -26,6 +26,7 @@ internal fun SharedArchivesDialog(model: CareViewModel, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var archives by remember { mutableStateOf<List<SharedArchiveInfo>?>(null) }
     var opened by remember { mutableStateOf<OpenSharedArchive?>(null) }
+    var online by rememberSaveable { mutableStateOf(false) }
     var removing by remember { mutableStateOf<SharedArchiveInfo?>(null) }
     var editingExport by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -105,6 +106,13 @@ internal fun SharedArchivesDialog(model: CareViewModel, close: () -> Unit) {
         SharedArchiveViewer(archive) { opened = null }
         return
     }
+    if (online) {
+        OnlineArchivesDialog(model, close = {
+            online = false
+            operate("暂时无法读取异地档案。") { archives = repository.list() }
+        }, openArchive = { opened = it })
+        return
+    }
 
     CareDialog("异地档案", { if (!busy) close() }) {
         if (editingExport && model.isAdmin) {
@@ -150,6 +158,7 @@ internal fun SharedArchivesDialog(model: CareViewModel, close: () -> Unit) {
         } else {
             Body("导入他人分享的加密备份，查看备份时的记录。")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { online = true }, enabled = !busy) { Text("联网共享") }
                 Button(onClick = { openDocument.launch(arrayOf("*/*")) }, enabled = !busy) { Text("导入加密备份") }
                 if (model.isAdmin) {
                     OutlinedButton(onClick = {

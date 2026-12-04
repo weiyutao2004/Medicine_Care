@@ -62,23 +62,38 @@ internal class SharedArchiveRepository(
     private val root: File = File(context.noBackupFilesDir, "shared-archives"),
 ) {
     suspend fun senderName(): String = withContext(Dispatchers.IO) {
-        context.getSharedPreferences("shared-archive-sender", Context.MODE_PRIVATE).getString("name", "").orEmpty()
+        senderPreferences().getString("name", "").orEmpty()
+    }
+
+    private fun senderPreferences() = context.getSharedPreferences("shared-archive-sender", Context.MODE_PRIVATE)
+
+    private fun persistentSourceId(): String {
+        val settings = senderPreferences()
+        return settings.getString("source", null) ?: UUID.randomUUID().toString().also {
+            check(settings.edit().putString("source", it).commit())
+        }
+    }
+
+    suspend fun sourceId(): String = withContext(Dispatchers.IO) { lock.withLock { persistentSourceId() } }
+
+    private fun nextBackupInfo(displayName: String): SharedArchiveInfo {
+        val settings = senderPreferences()
+        val info = SharedArchiveInfo(
+            sourceId = persistentSourceId(),
+            revision = Math.addExact(settings.getLong("revision", 0), 1),
+            displayName = displayName.trim(),
+            generatedAt = System.currentTimeMillis(),
+            timeZone = ZoneId.systemDefault().id,
+        )
+        info.validate()
+        // Assign the revision before writing so a cancelled export never reuses a version.
+        check(settings.edit().putLong("revision", info.revision).putString("name", info.displayName).commit())
+        return info
     }
 
     suspend fun export(uri: Uri, displayName: String, password: CharArray, store: CareStore) = withContext(Dispatchers.IO) {
         lock.withLock {
-            val settings = context.getSharedPreferences("shared-archive-sender", Context.MODE_PRIVATE)
-            val info = SharedArchiveInfo(
-                sourceId = settings.getString("source", null) ?: UUID.randomUUID().toString(),
-                revision = Math.addExact(settings.getLong("revision", 0), 1),
-                displayName = displayName.trim(),
-                generatedAt = System.currentTimeMillis(),
-                timeZone = ZoneId.systemDefault().id,
-            )
-            info.validate()
-            // Assign the revision before writing so a cancelled export never reuses a version.
-            check(settings.edit().putString("source", info.sourceId)
-                .putLong("revision", info.revision).putString("name", info.displayName).commit())
+            val info = nextBackupInfo(displayName)
             val parent = prepareRoot()
             val staged = File.createTempFile("export-", ".mcare", parent)
             try {
@@ -94,6 +109,21 @@ internal class SharedArchiveRepository(
                 staged.delete()
             }
         }
+    }
+
+    suspend fun writeForSync(target: File, displayName: String, key: ByteArray, scope: String, store: CareStore): SharedArchiveInfo =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                val info = nextBackupInfo(displayName)
+                target.outputStream().buffered().use { output ->
+                    writeSharedPayload(SharedArchiveCipher.encryptForSync(output, key, scope), info, store::writeBackup)
+                }
+                info
+            }
+        }
+
+    suspend fun localRevision(sourceId: String): Long? = withContext(Dispatchers.IO) {
+        lock.withLock { index().firstOrNull { it.info.sourceId == sourceId }?.info?.revision }
     }
 
     suspend fun list(): List<SharedArchiveInfo> = withContext(Dispatchers.IO) {
@@ -131,7 +161,19 @@ internal class SharedArchiveRepository(
     suspend fun import(uri: Uri, password: CharArray): ArchiveImportResult =
         import(password) { requireNotNull(context.contentResolver.openInputStream(uri)) }
 
-    suspend fun import(password: CharArray, openSource: () -> InputStream): ArchiveImportResult = withContext(Dispatchers.IO) {
+    suspend fun import(password: CharArray, openSource: () -> InputStream): ArchiveImportResult =
+        readArchive(openSource, { SharedArchiveCipher.decrypt(it, password) })
+
+    suspend fun importForSync(file: File, key: ByteArray, scope: String, sourceId: String, revision: Long): ArchiveImportResult =
+        readArchive(file::inputStream, { SharedArchiveCipher.decryptForSync(it, key, scope) }) { metadata ->
+            require(metadata.sourceId == sourceId && metadata.revision == revision)
+        }
+
+    private suspend fun readArchive(
+        openSource: () -> InputStream,
+        decrypt: (InputStream) -> InputStream,
+        validate: (SharedArchiveInfo) -> Unit = {},
+    ): ArchiveImportResult = withContext(Dispatchers.IO) {
         lock.withLock {
             val current = index()
             val folder = File(prepareRoot(), UUID.randomUUID().toString())
@@ -141,7 +183,7 @@ internal class SharedArchiveRepository(
                 val zipFile = File(folder, "backup.tmp")
                 val job = coroutineContext
                 val metadata = openSource().buffered().use { source ->
-                    SharedArchiveCipher.decrypt(source, password).use { plaintext ->
+                    decrypt(source).use { plaintext ->
                         val input = DataInputStream(plaintext)
                         val size = input.readInt()
                         require(size in 1..MAX_METADATA_BYTES)
@@ -153,6 +195,7 @@ internal class SharedArchiveRepository(
                     }
                 }
                 // Consume the entire AEAD stream before opening its ZIP so the final tag is verified.
+                validate(metadata)
                 val previous = current.firstOrNull { it.info.sourceId == metadata.sourceId }
                 if (previous != null && metadata.revision < previous.info.revision) {
                     throw OlderArchive()
@@ -224,10 +267,16 @@ internal suspend fun writeSharedArchive(
     info: SharedArchiveInfo,
     password: CharArray,
     writeBackup: suspend (OutputStream) -> Unit,
+) = writeSharedPayload(SharedArchiveCipher.encrypt(output, password), info, writeBackup)
+
+private suspend fun writeSharedPayload(
+    stream: OutputStream,
+    info: SharedArchiveInfo,
+    writeBackup: suspend (OutputStream) -> Unit,
 ) {
     info.validate()
     val metadata = careJson.encodeToString(SharedArchiveInfo.serializer(), info).toByteArray(Charsets.UTF_8)
-    DataOutputStream(SharedArchiveCipher.encrypt(output, password)).use { encrypted ->
+    DataOutputStream(stream).use { encrypted ->
         encrypted.writeInt(metadata.size)
         encrypted.write(metadata)
         writeBackup(object : FilterOutputStream(encrypted) {
@@ -239,9 +288,10 @@ internal suspend fun writeSharedArchive(
 
 /** Transport of opaque encrypted files. The caller supplies access credentials via the transport implementation. */
 internal interface SharedArchiveTransport {
-    suspend fun upload(shareId: String, encryptedBackup: File): SharedArchiveVersion
+    suspend fun upload(shareId: String, revision: Long, encryptedBackup: File): SharedArchiveVersion
     suspend fun latest(shareId: String): SharedArchiveVersion?
     suspend fun download(shareId: String, version: SharedArchiveVersion, encryptedBackup: OutputStream)
 }
 
-internal data class SharedArchiveVersion(val token: String, val sizeBytes: Long)
+@Serializable
+internal data class SharedArchiveVersion(val epoch: Long, val revision: Long, val sizeBytes: Long, val sha256: String)

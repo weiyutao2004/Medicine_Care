@@ -175,6 +175,8 @@ class AutoBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
                 val name = policy.name(now, UUID.randomUUID().toString().take(8))
                 val destination = BackupDocuments(resolver, tree)
                 val saved = destination.write(staged, name) { ensureActive() }
+                // A failed or offline relay upload must not mark the local backup as failed.
+                runCatching { ArchiveSyncRepository.afterLocalBackup(context) }
                 try {
                     val current = AutoBackup.config(context)
                     val count = if (current.enabled && current.folder == folder) {

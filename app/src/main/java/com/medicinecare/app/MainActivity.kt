@@ -77,6 +77,7 @@ internal class CareViewModel(private val application: Application) : AndroidView
     private val store = CareStore.get(application)
     private val access = AdminAccess(application)
     val sharedArchives = SharedArchiveRepository(application)
+    val archiveSync = ArchiveSyncRepository(application)
     private var backgroundAt: Long? = null
     val state = store.state
     var sheet by mutableStateOf<Sheet?>(null)
@@ -257,6 +258,8 @@ internal class CareViewModel(private val application: Application) : AndroidView
         requireAdmin()
         sharedArchives.export(uri, name, password, store)
     }
+
+    fun checkArchivePublishingAccess() = requireAdmin()
 
     fun runOperation(task: suspend () -> Unit) {
         viewModelScope.launch {

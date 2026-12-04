@@ -16,6 +16,7 @@ internal const val MAX_SHARED_PASSWORD_LENGTH = 128
 // bytes are a Tink Streaming AEAD stream, including its authenticated final segment.
 internal object SharedArchiveCipher {
     private val magic = "MCARE\u0001".toByteArray(Charsets.US_ASCII)
+    private val syncMagic = "MCARE\u0002".toByteArray(Charsets.US_ASCII)
     private const val SALT_BYTES = 16
     private const val PBKDF2_ROUNDS = 600_000
     private val random = SecureRandom()
@@ -37,6 +38,24 @@ internal object SharedArchiveCipher {
         return derive(password, salt).newDecryptingStream(source, header)
     }
 
+    // Tink generates random salt per stream and uses HKDF to derive an independent
+    // AES key for the file. The share and key generation are authenticated too.
+    fun encryptForSync(output: OutputStream, key: ByteArray, scope: String): OutputStream {
+        require(key.size == 32)
+        output.write(syncMagic)
+        return streamCipher(key).newEncryptingStream(output, syncMagic + scope.toByteArray(Charsets.US_ASCII))
+    }
+
+    fun decryptForSync(input: InputStream, key: ByteArray, scope: String): InputStream {
+        require(key.size == 32)
+        val source = DataInputStream(input)
+        val header = ByteArray(syncMagic.size).also(source::readFully)
+        require(header.contentEquals(syncMagic))
+        return streamCipher(key).newDecryptingStream(source, header + scope.toByteArray(Charsets.US_ASCII))
+    }
+
+    private fun streamCipher(key: ByteArray): StreamingAead = AesGcmHkdfStreaming(key, "HmacSha256", 32, 64 * 1024, 0)
+
     private fun derive(password: CharArray, salt: ByteArray): StreamingAead {
         require(password.size in MIN_SHARED_PASSWORD_LENGTH..MAX_SHARED_PASSWORD_LENGTH) {
             "共享口令须为 ${MIN_SHARED_PASSWORD_LENGTH}–${MAX_SHARED_PASSWORD_LENGTH} 位。"
@@ -48,7 +67,7 @@ internal object SharedArchiveCipher {
             spec.clearPassword()
         }
         return try {
-            AesGcmHkdfStreaming(key, "HmacSha256", 32, 64 * 1024, 0)
+            streamCipher(key)
         } finally {
             key.fill(0)
         }
