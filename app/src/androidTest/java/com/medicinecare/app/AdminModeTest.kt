@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeFalse
@@ -102,9 +104,15 @@ class AdminModeTest {
 
             AlarmPreferences.setConfirmOnDismiss(context, false)
             compose.onNodeWithText("应用设置").performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText("管理员口令已重设").fetchSemanticsNodes().isEmpty()
+            }
             val autoConfirm = compose.onNodeWithText("关闭服药闹钟时确认服药").performScrollTo()
-            autoConfirm.assertIsOff().performClick().assertIsOn()
-            autoConfirm.performClick().assertIsOff()
+            autoConfirm.assertIsOff().performTouchInput { click() }
+            compose.waitUntil(10_000) { AlarmPreferences.read(context).confirmOnDismiss }
+            autoConfirm.assertIsOn().performScrollTo().performTouchInput { click() }
+            compose.waitUntil(10_000) { !AlarmPreferences.read(context).confirmOnDismiss }
+            autoConfirm.assertIsOff()
         } finally {
             runBlocking { store.update { it.copy(symptoms = originalSymptoms) } }
             AlarmPreferences.setConfirmOnDismiss(context, originalConfirmOnDismiss)
