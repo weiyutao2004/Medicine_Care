@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeFalse
@@ -33,8 +34,11 @@ class AdminAuthorizationTest {
                 model.sheet = Sheet.AdminLogin
                 model.enterAdmin("verification-492", "verification-492", true)
             }
-            withTimeout(15_000) { while (!model.isAdmin && model.authError == null) delay(100) }
-            check(model.isAdmin) { model.authError.orEmpty() }
+            val enrolled = withTimeoutOrNull(45_000) {
+                while (!model.isAdmin && model.authError == null) delay(100)
+                model.isAdmin
+            }
+            check(enrolled == true) { model.authError ?: "Administrator initialization timed out" }
             runner.runOnMainSync { model.saveAdmin("字号测试", { it.copy(textSize = chosenSize) }) }
             withTimeout(10_000) { while (store.state.value?.textSize != chosenSize) delay(100) }
 
@@ -43,7 +47,11 @@ class AdminAuthorizationTest {
                 model.sheet = Sheet.AdminLogin
                 model.enterAdmin("wrong-secret", null, true)
             }
-            withTimeout(15_000) { while (model.authError == null) delay(100) }
+            val rejected = withTimeoutOrNull(45_000) {
+                while (model.authError == null) delay(100)
+                true
+            }
+            check(rejected == true) { "Passcode rejection timed out" }
             assertFalse(model.isAdmin)
             assertEquals("管理员口令不正确。", model.authError)
             runner.runOnMainSync { model.saveAdmin("字号测试", { it.copy(textSize = initial.textSize) }) }

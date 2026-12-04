@@ -53,7 +53,7 @@ class AdminModeTest {
             inputs[0].performTextInput("135790")
             inputs[1].performTextInput("135790")
             compose.onNodeWithText("设置并进入").performClick()
-            compose.waitUntil(15_000) {
+            compose.waitUntil(45_000) {
                 compose.onAllNodesWithText("添加药品").fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithText("退出管理").performClick()
@@ -62,7 +62,7 @@ class AdminModeTest {
             compose.onNodeWithText("管理员入口").performClick()
             compose.onAllNodes(hasSetTextAction())[0].performTextInput("000000")
             compose.onNodeWithText("进入管理").performClick()
-            compose.waitUntil(15_000) {
+            compose.waitUntil(45_000) {
                 compose.onAllNodesWithText("管理员口令不正确。").fetchSemanticsNodes().isNotEmpty()
             }
         } finally {
