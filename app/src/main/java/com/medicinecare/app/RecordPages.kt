@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDateTime
 
 @Composable
-internal fun RecordPage(show: (Sheet) -> Unit) {
+internal fun RecordPage(state: CareState, show: (Sheet) -> Unit) {
     PageHeader("记一笔")
     val actions = listOf(
         "补记服药" to Sheet.ChooseMedicine,
@@ -34,6 +34,46 @@ internal fun RecordPage(show: (Sheet) -> Unit) {
     actions.forEach { (label, destination) ->
         Button(onClick = { show(destination) }, Modifier.fillMaxWidth().heightIn(min = 60.dp)) {
             Text(label, style = MaterialTheme.typography.titleLarge)
+        }
+    }
+    StockTable(state)
+}
+
+@Composable
+private fun StockTable(state: CareState) {
+    val medicines = state.medicines.filterNot { it.archived }
+    Section("药品库存")
+    Panel {
+        if (medicines.isEmpty()) {
+            Body("暂无药品库存")
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("药品", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text("当前库存", Modifier.weight(1.35f), style = MaterialTheme.typography.titleSmall)
+            }
+            val lowStockIds = state.lowStock.map { it.id }.toSet()
+            medicines.forEach { medicine ->
+                HorizontalDivider()
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Title(medicine.name)
+                        if (medicine.id in lowStockIds) Body("库存偏低", amber)
+                    }
+                    Column(Modifier.weight(1.35f)) {
+                        val amount = medicine.stock
+                        if (amount == null) Body("库存待登记")
+                        else {
+                            Title("${amount.doseLabel()} ${medicine.unit}")
+                            if (medicine.packaging.unitsPerBlister != null) {
+                                Body(medicine.countedStock().label(medicine.unit))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

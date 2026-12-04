@@ -49,7 +49,10 @@ internal data class Medicine(
     val sealed: SealedStock = SealedStock(),
     val attachments: List<Attachment> = emptyList(),
     val archived: Boolean = false,
+    val deleted: Boolean = false,
 ) {
+    init { require(!deleted || archived) }
+
     val loose: BigDecimal? get() = stock?.minus(packaging.total(sealed))
     fun stockLabel(): String = stock?.let {
         if (packaging.unitsPerBlister == null) "${it.label()} $unit"
@@ -233,8 +236,19 @@ internal data class CareState(
 
     private val DoseTask.slot: Pair<String, LocalDateTime> get() = medicineId to scheduled
 
-    fun saveMedicine(medicine: Medicine): CareState =
-        copy(medicines = medicines.replaceOrAppend(medicine) { it.id })
+    fun saveMedicine(medicine: Medicine): CareState {
+        require(medicines.none { it.id == medicine.id && it.deleted }) { "此药品已删除。" }
+        return copy(medicines = medicines.replaceOrAppend(medicine) { it.id })
+    }
+
+    fun deleteMedicine(medicineId: String): CareState {
+        val medicine = medicines.firstOrNull { it.id == medicineId && !it.deleted } ?: return this
+        val hasHistory = doses.values.any { it.task.medicineId == medicineId } ||
+            stockChanges.any { it.medicineId == medicineId } ||
+            pickups.any { pickup -> pickup.lines.any { it.medicineId == medicineId } }
+        return if (hasHistory) saveMedicine(medicine.copy(archived = true, deleted = true))
+        else copy(medicines = medicines.filterNot { it.id == medicineId })
+    }
 
     fun take(
         task: DoseTask,

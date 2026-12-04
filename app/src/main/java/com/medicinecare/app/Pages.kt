@@ -23,8 +23,9 @@ import java.time.LocalDateTime
 internal fun MedicinesPage(state: CareState, show: (Sheet) -> Unit) {
     PageHeader("药品", "服药计划、库存和盘点")
     Button(onClick = { show(Sheet.MedicineForm()) }) { Text("添加药品") }
-    if (state.medicines.isEmpty()) Panel { Body("添加第一种药品，即可设置用药计划。") }
-    state.medicines.forEach { medicine ->
+    val managed = state.medicines.filterNot { it.deleted }
+    if (managed.isEmpty()) Panel { Body("添加药品即可设置用药计划。") }
+    managed.forEach { medicine ->
         Panel {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -51,6 +52,10 @@ internal fun MedicinesPage(state: CareState, show: (Sheet) -> Unit) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(onClick = { show(Sheet.MedicineDetail(medicine.id)) }) { Text("查看详情") }
                 TextButton(onClick = { show(Sheet.Inventory(medicine.id)) }) { Text("盘点") }
+                TextButton(
+                    onClick = { show(Sheet.DeleteMedicine(medicine.id)) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("删除药品") }
             }
         }
     }
@@ -67,13 +72,15 @@ internal fun MedicineDetail(
 ) {
     val medicine = state.medicine(medicineId)
     val plan = medicine.plan
+    val canManageMedicine = model.isAdmin && !medicine.deleted
     val records = state.doses.values.filter { it.task.medicineId == medicineId }
         .sortedByDescending { it.actual ?: it.task.scheduled }
     val changes = state.stockChanges.filter { it.medicineId == medicineId }.asReversed()
     var tab by rememberSaveable { mutableStateOf("计划与库存") }
     CareDialog(medicine.name, close) {
         AttachmentGallery(medicine.attachments)
-        if (medicine.archived) Body("药品已归档")
+        if (medicine.deleted) Body("药品已删除")
+        else if (medicine.archived) Body("药品已归档")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("计划与库存", "服药记录", "库存流水").forEach { label ->
                 FilterChip(selected = tab == label, onClick = { tab = label }, label = { Text(label) })
@@ -86,7 +93,7 @@ internal fun MedicineDetail(
                     Body(medicine.stockLabel())
                     medicine.threshold?.let { Body("低库存阈值 · ${it.label()} ${medicine.unit}") }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (model.isAdmin) TextButton(onClick = { show(Sheet.Inventory(medicineId)) }) { Text("盘点") }
+                        if (canManageMedicine) TextButton(onClick = { show(Sheet.Inventory(medicineId)) }) { Text("盘点") }
                         if (!medicine.archived) TextButton(onClick = { show(Sheet.PickupForm(medicineId = medicineId)) }) { Text("配药入库") }
                     }
                 }
@@ -95,14 +102,14 @@ internal fun MedicineDetail(
                     if (plan == null) Body("按需记录")
                     else {
                         plan.times.sorted().forEach { time ->
-                    Body("${time.format(hourMinute)} · ${plan.amountAt(time).doseLabel()} ${medicine.unit}")
-                }
+                            Body("${time.format(hourMinute)} · ${plan.amountAt(time).doseLabel()} ${medicine.unit}")
+                        }
                         val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
                         Body(plan.days.sorted().joinToString("、") { "周" + weekdays[it.value - 1] })
                         Body("${plan.start} 至 ${plan.end ?: "长期"}")
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (model.isAdmin) {
+                        if (canManageMedicine) {
                             TextButton(onClick = { show(Sheet.MedicineForm(medicine)) }) { Text("编辑药品") }
                             TextButton(onClick = {
                                 val archive = !medicine.archived
@@ -111,7 +118,7 @@ internal fun MedicineDetail(
                                 }) { notify(if (archive) "已归档药品" else "已恢复药品") }
                             }) { Text(if (medicine.archived) "恢复药品" else "归档药品") }
                         }
-                        if (model.isAdmin && plan != null && !medicine.archived) {
+                        if (canManageMedicine && plan != null && !medicine.archived) {
                             TextButton(onClick = {
                                 model.saveAdmin(if (plan.paused) "恢复用药计划" else "暂停用药计划", {
                                     it.saveMedicine(it.medicine(medicineId).copy(plan = plan.copy(paused = !plan.paused)))

@@ -189,7 +189,8 @@ internal class CareViewModel(private val application: Application) : AndroidView
     }
 
     fun respondToDose(task: DoseTask, postpone: Boolean) = commit { before ->
-        if (before.medicine(task.medicineId).archived) before
+        if (!postpone) requireAdmin()
+        if (before.medicines.none { it.id == task.medicineId && !it.archived }) before
         else if (postpone) before.snooze(task, LocalDateTime.now()) else before.skip(task)
     }
 
@@ -314,6 +315,7 @@ internal enum class Tab(val title: String, val icon: ImageVector) {
 internal sealed interface Sheet {
     data class MedicineForm(val item: Medicine? = null) : Sheet
     data class MedicineDetail(val id: String) : Sheet
+    data class DeleteMedicine(val id: String) : Sheet
     data class DoseForm(val medicineId: String, val task: DoseTask? = null) : Sheet
     data class Inventory(val medicineId: String) : Sheet
     data class VisitForm(val item: Visit? = null, val event: CareEvent? = null) : Sheet
@@ -387,7 +389,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                 ) {
                     when (tab) {
                         Tab.TODAY -> TodayPage(state, now, show, model)
-                        Tab.RECORD -> RecordPage(show)
+                        Tab.RECORD -> RecordPage(state, show)
                         Tab.LOG -> CareLogPage(state, model, show)
                         Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
                     }
@@ -433,6 +435,19 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                     val saved = previous.saveMedicine(medicine)
                     if (initialStock == null) saved else saved.countStock(medicine.id, initialStock, LocalDateTime.now())
                 }) { if (model.sheet == open) show(Sheet.MedicineDetail(medicine.id)) }
+            } else Unit
+            is Sheet.DeleteMedicine -> if (model.isAdmin) {
+                state.medicines.firstOrNull { it.id == open.id && !it.deleted }?.let { medicine ->
+                    CareDialog("删除药品", close, confirm = {
+                        model.saveAdmin("删除药品 · ${medicine.name}", { it.deleteMedicine(medicine.id) }) {
+                            if (model.sheet == open) close()
+                            notify("已删除${medicine.name}")
+                        }
+                    }, confirmLabel = "确认删除") {
+                        Title(medicine.name)
+                        Body("删除后会停止此药的提醒，并从药品管理和库存表移除。已有服药、配药和库存记录仍可在日志里查看。")
+                    }
+                }
             } else Unit
             is Sheet.MedicineDetail -> if (state.medicines.any { it.id == open.id }) {
                 MedicineDetail(state, open.id, close, show, model, notify)
@@ -546,7 +561,8 @@ private fun TodayPage(
     PageHeader("今天", "${now.toLocalDate().format(dateLabel)} · ${weekdays[now.dayOfWeek.value - 1]}")
     val dayTasks = state.tasksOn(now.toLocalDate()).filter {
         val record = state.doses[it.id]
-        record?.manual != true && (!state.medicine(it.medicineId).archived ||
+        val medicine = state.medicine(it.medicineId)
+        !medicine.deleted && record?.manual != true && (!medicine.archived ||
             record?.status in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED))
     }
     val outstanding = state.doses.values.filter {
@@ -648,7 +664,9 @@ private fun TodayPage(
                     else -> {
                         Button(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }, Modifier.heightIn(min = 52.dp)) { Text("已服用") }
                         TextButton(onClick = { model.respondToDose(task, true) }) { Text("稍后提醒") }
-                        TextButton(onClick = { model.respondToDose(task, false) }) { Text("跳过") }
+                        if (model.isAdmin) {
+                            TextButton(onClick = { model.respondToDose(task, postpone = false) }) { Text("跳过") }
+                        }
                     }
                 }
             }

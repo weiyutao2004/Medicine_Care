@@ -49,6 +49,28 @@ class DailyCareTest {
     }
 
     @Test
+    fun deletionRetainsReferencesForHistoryAndDropsUnusedMedicines() {
+        val task = example.tasksOn(now.toLocalDate()).first()
+        val pickup = Pickup(date = now.toLocalDate(), location = "药房",
+            lines = listOf(PickupLine(medicine.id, BigDecimal.TEN)))
+        val withHistory = example.take(task, task.amount, now, now).receive(pickup, now)
+        val deleted = withHistory.deleteMedicine(medicine.id)
+        assertTrue(deleted.medicine(medicine.id).deleted)
+        assertTrue(deleted.medicine(medicine.id).archived)
+        assertEquals(withHistory.doses, deleted.doses)
+        assertEquals(withHistory.stockChanges, deleted.stockChanges)
+        assertEquals(withHistory.pickups, deleted.pickups)
+        assertNull(deleted.nextTask(now))
+        assertEquals(deleted, deleted.deleteMedicine(medicine.id))
+        val restored = careJson.decodeFromString(CareState.serializer(), careJson.encodeToString(CareState.serializer(), deleted))
+        assertEquals(deleted, restored)
+
+        val unused = example.medicines.last()
+        assertEquals(listOf(medicine), example.deleteMedicine(unused.id).medicines)
+        assertFalse(careJson.decodeFromString(Medicine.serializer(), """{"name":"旧版药品","unit":"片"}""").deleted)
+    }
+
+    @Test
     fun correctingPickupOnlyAppliesTheStockDifference() {
         val pickup = Pickup(date = now.toLocalDate(), location = "药房",
             lines = listOf(PickupLine(medicine.id, BigDecimal("4"))))

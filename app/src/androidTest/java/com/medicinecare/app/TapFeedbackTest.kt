@@ -133,6 +133,8 @@ class TapFeedbackTest {
         waitFor("配药详情")
         visible("测试药房")
         assertEquals(1, store.state.value?.pickups?.size)
+        tap("关闭")
+        compose.onNodeWithText("11.5 片").performScrollTo().assertIsDisplayed()
     }
 
     private fun tab(id: String) {
