@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -134,8 +135,10 @@ class TapFeedbackTest {
         tap("记配药")
         compose.onAllNodes(hasSetTextAction())[1].performTextInput("测试药房")
         compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextInput("0")
-        tap(medicine.name, scroll = true)
-        compose.onAllNodes(hasSetTextAction())[3].performScrollTo().performTextInput("2")
+        compose.onNode(hasText(medicine.name) and hasClickAction() and hasAnyAncestor(isDialog()))
+            .performScrollTo().performClick().assertIsSelected()
+        compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[3]
+            .performScrollTo().performTextInput("2")
         tap("确认入库")
         visible("配药间隔请填写大于零的整数天数，或留空。")
         compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextReplacement("30")
