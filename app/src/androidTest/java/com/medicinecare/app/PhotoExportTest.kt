@@ -13,7 +13,7 @@ class PhotoExportTest {
     fun repeatedSavesKeepBothOriginalCopiesInTheAlbum() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = File.createTempFile("album-test-", ".media", attachmentDirectory(context))
-        val original = context.resources.openRawResource(R.drawable.example_visit_photo).use { it.readBytes() }
+        val original = context.resources.openRawResource(R.raw.example_visit_photo).use { it.readBytes() }
         source.writeBytes(original)
         val attachment = Attachment(name = "相册导出-${id().take(8)}.jpg", kind = AttachmentKind.PHOTO, path = source.name)
         val copies = mutableListOf<Uri>()

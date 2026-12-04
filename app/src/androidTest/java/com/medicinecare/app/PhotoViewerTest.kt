@@ -38,7 +38,7 @@ class PhotoViewerTest {
         val prefix = "PhotoViewer-${id().take(8)}"
         val name = "$prefix.png"
         val source = File.createTempFile("photo-test-", ".media", attachmentDirectory(context))
-        val bytes = context.resources.openRawResource(R.drawable.example_visit_photo).use { it.readBytes() }
+        val bytes = context.resources.openRawResource(R.raw.example_visit_photo).use { it.readBytes() }
         source.writeBytes(bytes)
         val symptom = Symptom(at = LocalDateTime.now(), notes = "相册测试记录", attachments = listOf(
             Attachment(name = "第一张照片", kind = AttachmentKind.PHOTO),

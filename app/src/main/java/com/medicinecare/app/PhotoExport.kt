@@ -28,7 +28,7 @@ internal suspend fun savePhotoToAlbum(context: Context, attachment: Attachment):
     require(attachment.kind == AttachmentKind.PHOTO)
     val file = attachment.localFile(context)
     val source: () -> InputStream = if (attachment.path == null) {
-        { context.resources.openRawResource(R.drawable.example_visit_photo) }
+        { context.resources.openRawResource(R.raw.example_visit_photo) }
     } else {
         if (file?.isFile != true) throw IOException("Original photo is missing")
         ({ file.inputStream() })

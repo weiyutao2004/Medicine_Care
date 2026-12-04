@@ -253,8 +253,9 @@ private fun attachmentBitmap(attachment: Attachment, limit: Int): Bitmap? {
 internal suspend fun loadAttachmentBitmap(context: Context, attachment: Attachment, limit: Int): Bitmap? =
     withContext(Dispatchers.IO) {
         runCatching {
-            if (attachment.path == null) BitmapFactory.decodeResource(context.resources, R.drawable.example_visit_photo)
-            else {
+            if (attachment.path == null) {
+                context.resources.openRawResource(R.raw.example_visit_photo).use { BitmapFactory.decodeStream(it) }
+            } else {
                 val path = attachment.localFile(context)?.absolutePath ?: return@runCatching null
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, bounds)
