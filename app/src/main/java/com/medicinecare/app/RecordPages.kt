@@ -165,6 +165,7 @@ internal fun AccessPage(
     OutlinedButton(onClick = model::exitAdmin) { Text("退出管理") }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { show(Sheet.SharedArchives) }) { Text("异地档案") }
+        OutlinedButton(onClick = { show(Sheet.SwitchArchive) }) { Text("切换用户") }
         OutlinedButton(onClick = { show(Sheet.LogManagement) }) { Text("日志与存储") }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

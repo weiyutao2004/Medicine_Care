@@ -33,20 +33,11 @@ class ArchiveRelayAndroidTest {
         requireNotNull(ca)
 
         val originalTls = HttpsURLConnection.getDefaultSSLSocketFactory()
-        val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null)
-            val data = Base64.getDecoder().decode(ca)
-            val certificate = CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(data))
-            setCertificateEntry("local fixture", certificate)
-        }
-        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trustStore) }
-        HttpsURLConnection.setDefaultSSLSocketFactory(
-            SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }.socketFactory,
-        )
+        HttpsURLConnection.setDefaultSSLSocketFactory(relayFixtureSocketFactory(ca))
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val sender = FixtureProfile(context)
-        val receiver = FixtureProfile(context)
+        val sender = RelayFixtureProfile(context)
+        val receiver = RelayFixtureProfile(context)
         val store = CareStore.get(context)
         val original = store.load()
         check(original.attachments().isEmpty()) { "Run relay tests on a test installation." }
@@ -145,18 +136,30 @@ class ArchiveRelayAndroidTest {
         }
     }
 
-    private class FixtureProfile(private val base: Context) : ContextWrapper(base) {
-        private val identity = "relay-test-${UUID.randomUUID()}"
-        private val files = File(base.cacheDir, identity).also { check(it.mkdir()) }
+}
 
-        override fun getNoBackupFilesDir(): File = files
+internal class RelayFixtureProfile(private val base: Context) : ContextWrapper(base) {
+    private val identity = "relay-test-${UUID.randomUUID()}"
+    private val files = File(base.cacheDir, identity).also { check(it.mkdir()) }
 
-        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-            base.getSharedPreferences(if (name == "shared-archive-sender") identity else name, mode)
+    override fun getNoBackupFilesDir(): File = files
 
-        fun clean() {
-            base.deleteSharedPreferences(identity)
-            files.deleteRecursively()
-        }
+    override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+        base.getSharedPreferences(if (name == "shared-archive-sender") identity else name, mode)
+
+    fun clean() {
+        base.deleteSharedPreferences(identity)
+        files.deleteRecursively()
     }
+}
+
+internal fun relayFixtureSocketFactory(ca: String): javax.net.ssl.SSLSocketFactory {
+    val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+        load(null)
+        val data = Base64.getDecoder().decode(ca)
+        val certificate = CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(data))
+        setCertificateEntry("local fixture", certificate)
+    }
+    val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trustStore) }
+    return SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }.socketFactory
 }

@@ -252,21 +252,6 @@ private fun SharedArchiveViewer(archive: OpenSharedArchive, close: () -> Unit) {
                 }
             }
         }
-        key(detail) {
-            when (val item = detail) {
-                is Sheet.MedicineDetail -> MedicineDetail(state, item.id, dismissDetail, show, readOnly = true)
-                is Sheet.VisitDetail -> state.visits.firstOrNull { it.id == item.id }?.let {
-                    VisitRecordDetail(it, dismissDetail, show)
-                }
-                is Sheet.PickupDetail -> state.pickups.firstOrNull { it.id == item.id }?.let {
-                    PickupRecordDetail(it, state, dismissDetail, show)
-                }
-                is Sheet.SymptomDetail -> state.symptoms.firstOrNull { it.id == item.id }?.let {
-                    SymptomRecordDetail(it, dismissDetail, show)
-                }
-                is Sheet.EventForm -> item.item?.let { EventRecordDetail(it, dismissDetail) }
-                else -> Unit
-            }
-        }
+        ArchiveDetail(state, detail, dismissDetail, show)
     }
 }

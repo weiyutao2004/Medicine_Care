@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -83,6 +84,8 @@ internal class CareViewModel(private val application: Application) : AndroidView
     var sheet by mutableStateOf<Sheet?>(null)
     var tab by mutableStateOf(Tab.TODAY)
     var isAdmin by mutableStateOf(false)
+        private set
+    var viewedArchive by mutableStateOf<OpenSharedArchive?>(null)
         private set
     var authenticating by mutableStateOf(false)
         private set
@@ -159,13 +162,53 @@ internal class CareViewModel(private val application: Application) : AndroidView
     fun exitAdmin() {
         if (!isAdmin) return
         isAdmin = false
+        returnToOwnArchive()
+    }
+
+    fun returnToOwnArchive() {
+        viewedArchive = null
         sheet = null
         tab = Tab.TODAY
     }
 
-    private fun requireAdmin() {
+    suspend fun switchToArchive(sourceId: String) {
+        requireAdminSession()
+        val archive = sharedArchives.open(sourceId)
+        kotlin.coroutines.coroutineContext.ensureActive()
+        requireAdminSession()
+        sheet = null
+        tab = Tab.TODAY
+        viewedArchive = archive
+    }
+
+    suspend fun refreshViewedArchive(): ArchiveRefresh {
+        requireAdminSession()
+        val current = requireNotNull(viewedArchive) { "请先选择要刷新的档案。" }
+        val sourceId = current.info.sourceId
+        val result = archiveSync.refresh(sourceId)
+        if (result != ArchiveRefresh.NO_UPLOAD) {
+            val updated = sharedArchives.open(sourceId)
+            kotlin.coroutines.coroutineContext.ensureActive()
+            if (viewedArchive === current && updated.info.revision > current.info.revision) {
+                requireAdminSession()
+                viewedArchive = updated
+            }
+        }
+        return result
+    }
+
+    private fun requireAdminSession() {
         val expired = backgroundAt?.let { android.os.SystemClock.elapsedRealtime() - it >= 180_000 } == true
         require(isAdmin && !expired) { "请先验证管理员口令。" }
+    }
+
+    private fun requireOwnArchive() {
+        require(viewedArchive == null) { "当前为只读档案，请先返回我的档案。" }
+    }
+
+    private fun requireAdmin() {
+        requireOwnArchive()
+        requireAdminSession()
     }
 
     fun update(transform: (CareState) -> CareState) {
@@ -192,6 +235,7 @@ internal class CareViewModel(private val application: Application) : AndroidView
         transform: (CareState) -> CareState,
     ) {
         store.update { before ->
+            requireOwnArchive()
             authorize()
             val after = transform(before)
             if (before == after) before else after.audited(action)
@@ -264,7 +308,10 @@ internal class CareViewModel(private val application: Application) : AndroidView
     }
 
     private fun commit(completed: () -> Unit = {}, transform: (CareState) -> CareState) = runOperation {
-        store.update(transform)
+        store.update { before ->
+            requireOwnArchive()
+            transform(before)
+        }
         completed()
     }
 
@@ -303,7 +350,10 @@ internal class CareViewModel(private val application: Application) : AndroidView
     }
 
     suspend fun restoreBackup(uri: android.net.Uri, authorize: () -> Unit) {
-        CareBackup.restore(application, uri, store, authorize)
+        CareBackup.restore(application, uri, store) {
+            requireOwnArchive()
+            authorize()
+        }
         sheet = null
     }
 
@@ -316,6 +366,9 @@ internal class CareViewModel(private val application: Application) : AndroidView
     fun routeReminder(state: CareState) {
         val (kind, id) = pendingReminder ?: return
         pendingReminder = null
+        if (viewedArchive != null && kind in listOf(ReminderKind.DOSE.name, ReminderKind.EVENT.name, ReminderKind.LOW_STOCK.name)) {
+            returnToOwnArchive()
+        }
         when (kind) {
             ReminderKind.DOSE.name -> {
                 tab = Tab.TODAY
@@ -382,6 +435,7 @@ internal sealed interface Sheet {
     data object AdminLogin : Sheet
     data object AdminRecovery : Sheet
     data object SharedArchives : Sheet
+    data object SwitchArchive : Sheet
     data object LogManagement : Sheet
     data class EventForm(val kind: EventKind, val item: CareEvent? = null, val suggestedTitle: String = "") : Sheet
 }
@@ -403,7 +457,9 @@ internal fun CareApp(model: CareViewModel = viewModel(), resumeCount: Int = 0) {
     LaunchedEffect(model.pendingReminder, current) { model.routeReminder(current) }
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, maxOf(density.fontScale, current.textSize.scale))) {
-        CarePages(model, current, resumeCount)
+        val archive = model.viewedArchive
+        if (archive == null) CarePages(model, current, resumeCount)
+        else key(archive.info.sourceId) { ArchivePerspective(model, archive) }
     }
 }
 
@@ -430,42 +486,16 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
         }
     }
 
-    Column(Modifier.fillMaxSize().background(paper).windowInsetsPadding(
-        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-    )) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            key(tab) {
-                Column(
-                    Modifier.fillMaxSize().testTag("page-${tab.name}")
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    when (tab) {
-                        Tab.TODAY -> TodayPage(state, now, show, model)
-                        Tab.RECORD -> RecordPage(model.isAdmin, show)
-                        Tab.INVENTORY -> InventoryPage(state, now.toLocalDate(), model.isAdmin, show)
-                        Tab.LOG -> CareLogPage(state, model.isAdmin, show)
-                        Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                }
-            }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
-        }
-        NavigationBar(containerColor = Color.White) {
-            Tab.entries.forEach { item ->
-                NavigationBarItem(
-                    selected = tab == item,
-                    onClick = {
-                        if (item != model.tab) model.sheet = null
-                        model.tab = item
-                    },
-                    icon = { Icon(item.icon, contentDescription = null) },
-                    label = { Text(item.title) },
-                    modifier = Modifier.testTag("tab-${item.name}"),
-                )
-            }
+    CareTabLayout(tab, select = {
+        if (it != model.tab) model.sheet = null
+        model.tab = it
+    }, snackbar = snackbar) {
+        when (tab) {
+            Tab.TODAY -> TodayPage(state, now, show, model)
+            Tab.RECORD -> RecordPage(model.isAdmin, show)
+            Tab.INVENTORY -> InventoryPage(state, now.toLocalDate(), model.isAdmin, show)
+            Tab.LOG -> CareLogPage(state, model.isAdmin, show)
+            Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
         }
     }
 
@@ -475,6 +505,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             Sheet.AdminLogin -> AdminLoginDialog(model, close)
             Sheet.AdminRecovery -> AdminRecoveryDialog(model, close) { notify("管理员口令已重设") }
             Sheet.SharedArchives -> SharedArchivesDialog(model, close)
+            Sheet.SwitchArchive -> if (model.isAdmin) SwitchArchiveDialog(model, close)
             Sheet.LogManagement -> if (model.isAdmin) LogManagementDialog(state, model, close, show) else Unit
             Sheet.ChooseMedicine, Sheet.BrowseMedicines -> if (open == Sheet.BrowseMedicines || model.isAdmin) CareDialog(
                 if (open == Sheet.ChooseMedicine) "选择要补记的药" else "查看药品", close,
@@ -593,6 +624,47 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
 }
 
 @Composable
+internal fun CareTabLayout(
+    tab: Tab,
+    select: (Tab) -> Unit,
+    snackbar: SnackbarHostState,
+    readOnly: Boolean = false,
+    header: @Composable () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(paper).windowInsetsPadding(
+        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+    )) {
+        header()
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            key(tab) {
+                Column(
+                    Modifier.fillMaxSize().testTag("page-${tab.name}")
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    content()
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        }
+        NavigationBar(containerColor = Color.White) {
+            Tab.entries.forEach { item ->
+                NavigationBarItem(
+                    selected = tab == item,
+                    onClick = { select(item) },
+                    icon = { Icon(item.icon, contentDescription = null) },
+                    label = { Text(if (readOnly && item == Tab.RECORD) "就医记录" else item.title) },
+                    modifier = Modifier.testTag("tab-${item.name}"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PageHeader(title: String, subtitle: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(vertical = 6.dp)) {
         Text(title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
@@ -642,14 +714,17 @@ internal fun Title(text: String) {
 }
 
 @Composable
-private fun TodayPage(
+internal fun TodayPage(
     state: CareState,
     now: LocalDateTime,
     show: (Sheet) -> Unit,
-    model: CareViewModel,
+    model: CareViewModel? = null,
 ) {
     val weekdays = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
-    PageHeader("今天", "${now.toLocalDate().format(dateLabel)} · ${weekdays[now.dayOfWeek.value - 1]}")
+    val date = now.toLocalDate().format(dateLabel)
+    val weekday = weekdays[now.dayOfWeek.value - 1]
+    if (model == null) PageHeader("${date}的用药情况", "$weekday · 备份当天")
+    else PageHeader("今天", "$date · $weekday")
     val dayTasks = state.tasksOn(now.toLocalDate()).filter {
         val record = state.doses[it.id]
         val medicine = state.medicine(it.medicineId)
@@ -678,7 +753,12 @@ private fun TodayPage(
     }
 
     Panel(color = forest) {
-        Text(if (due == null) "下一次服药" else "现在该吃药", color = Color(0xFFBFDED0), style = MaterialTheme.typography.labelLarge)
+        val label = when {
+            due == null -> "下一次服药"
+            model == null -> "备份时待确认"
+            else -> "现在该吃药"
+        }
+        Text(label, color = Color(0xFFBFDED0), style = MaterialTheme.typography.labelLarge)
         if (featured == null) {
             Text("暂无待提醒计划", color = Color.White, style = MaterialTheme.typography.headlineSmall)
         } else {
@@ -695,7 +775,7 @@ private fun TodayPage(
                 Text("${medicine.name} · ${task.amount.doseLabel()} ${medicine.unit}", color = Color.White,
                     style = MaterialTheme.typography.titleLarge)
             }
-            if (due != null) Button(
+            if (due != null && model != null) Button(
                 onClick = { show(Sheet.DoseForm(task.medicineId, task)) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = forest),
@@ -708,7 +788,8 @@ private fun TodayPage(
                 color = Color(0xFF9BD5BA),
                 trackColor = Color(0xFF3D6B5E),
             )
-            Text("今日已服用 $done / ${dayTasks.size} 次", color = Color(0xFFBFDED0))
+            val progress = if (model == null) "当天已服用" else "今日已服用"
+            Text("$progress $done / ${dayTasks.size} 次", color = Color(0xFFBFDED0))
         }
     }
 
@@ -718,8 +799,8 @@ private fun TodayPage(
     }
     if (tasks.isEmpty()) {
         Panel {
-            Body("今天没有安排服药")
-            if (state.medicines.isEmpty()) Body("需要添加药品时，请联系管理员。")
+            Body(if (model == null) "当天没有安排服药" else "今天没有安排服药")
+            if (model != null && state.medicines.isEmpty()) Body("需要添加药品时，请联系管理员。")
         }
     }
     tasks.forEach { task ->
@@ -746,7 +827,7 @@ private fun TodayPage(
             }
             record?.actual?.let { Body("实际服用 ${it.readable()} · ${record.amount?.doseLabel()} ${medicine.unit}") }
             record?.snoozedUntil?.let { Body("延后至 ${it.readable()}") }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (model != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 when (record?.status) {
                     DoseStatus.TAKEN -> if (model.isAdmin) {
                         TextButton(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }) { Text("修改记录") }
