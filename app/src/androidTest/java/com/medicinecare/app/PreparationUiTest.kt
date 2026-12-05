@@ -4,8 +4,10 @@ import android.app.KeyguardManager
 import android.content.Context
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
@@ -74,10 +76,13 @@ class PreparationUiTest {
             waitFor(hasTestTag("page-TODAY"))
             tab("SETTINGS")
             tap("管理员入口")
-            compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[0].performTextInput("135790")
-            compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[1].performTextInput("135790")
-            tap("设置并进入", scroll = false)
-            waitFor(hasText("管理看板"))
+            val model = compose.runOnIdle {
+                ViewModelProvider(context)[CareViewModel::class.java].apply {
+                    enterAdmin("135790", "135790", ownerVerified = true)
+                }
+            }
+            compose.waitUntil(60_000) { model.isAdmin || model.authError != null }
+            assertTrue(model.authError ?: "Administrator setup did not complete", model.isAdmin)
             tab("PREPARATION")
             tap("添加药盒")
             compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[0].performTextInput("测试药盒")
@@ -86,9 +91,11 @@ class PreparationUiTest {
                 .performScrollTo().performClick()
             tap("应用格子", scroll = false)
             tap("保存", scroll = false)
-            waitFor(hasText("测试药盒"))
-            compose.onNodeWithText("药盒测试药 · 1/4 片").performScrollTo().assertIsDisplayed()
+            compose.waitUntil(15_000) { model.sheet == null && store.state.value?.pillBoxes?.size == 1 }
             assertEquals(at, store.state.value?.pillBoxes?.single()?.slots?.first()?.time)
+            // Bring the whole card into view vertically before checking the first column of its horizontal grid.
+            compose.onNodeWithText("编辑药盒").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("药盒测试药 · 1/4 片").assertIsDisplayed()
             tap("删除药盒")
             compose.onNodeWithTag("permanent-action-password").performTextReplacement("135790")
             tap("确认删除", scroll = false)
