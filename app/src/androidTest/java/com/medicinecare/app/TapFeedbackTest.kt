@@ -14,7 +14,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -133,15 +132,15 @@ class TapFeedbackTest {
 
         tab("RECORD")
         tap("记配药")
-        compose.onAllNodes(hasSetTextAction())[1].performTextInput("测试药房")
-        compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextInput("0")
         compose.onNode(hasText(medicine.name) and hasClickAction() and hasAnyAncestor(isDialog()))
-            .performScrollTo().performClick().assertIsSelected()
-        compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[3]
-            .performScrollTo().performTextInput("2")
+            .performScrollTo().performTouchInput { click() }.assertIsSelected()
+        val pickupFields = compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))
+        pickupFields[1].performScrollTo().performTextInput("测试药房")
+        pickupFields[2].performScrollTo().performTextInput("0")
+        pickupFields[3].performScrollTo().performTextInput("2")
         tap("确认入库")
         visible("配药间隔请填写大于零的整数天数，或留空。")
-        compose.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextReplacement("30")
+        pickupFields[2].performScrollTo().performTextReplacement("30")
         tap("确认入库")
         compose.waitUntil(15_000) {
             store.state.value?.medicine(medicine.id)?.stock?.compareTo(BigDecimal("11.5")) == 0
