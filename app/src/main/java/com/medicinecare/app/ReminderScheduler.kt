@@ -74,6 +74,7 @@ internal object ReminderScheduler {
     }
 
     fun resume(context: Context, state: CareState) {
+        DoseReminderDelivery.removeOld(context, state, LocalDateTime.now().toLocalDate())
         val scheduled = context.getSharedPreferences("reminder-schedule", Context.MODE_PRIVATE).getLong(EXTRA_TIME, 0)
         if (scheduled in 1..System.currentTimeMillis()) fire(context, state, scheduled)
         else refresh(context, state, replaceOverdue = true)
@@ -84,6 +85,7 @@ internal object ReminderScheduler {
         if (scheduled <= 0 || preferences.getLong(EXTRA_TIME, 0) != scheduled) return
         val zone = ZoneId.systemDefault()
         val now = LocalDateTime.now()
+        DoseReminderDelivery.removeOld(context, state, now.toLocalDate())
         val due = Instant.ofEpochMilli(scheduled).atZone(zone).toLocalDateTime()
         val through = maxOf(now, due)
         val reminders = state.remindersBetween(maxOf(due, through.minusHours(12)), through)
@@ -130,6 +132,7 @@ internal object ReminderScheduler {
             .build()
         return try {
             manager.notify(key, 1, notification)
+            reminder.dose?.let { DoseReminderDelivery.record(context, listOf(it)) }
             true
         } catch (_: SecurityException) {
             false

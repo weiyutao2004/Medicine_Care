@@ -129,8 +129,9 @@ class MedicationAlarmService : Service() {
     private val timeout = Runnable {
         val pending = session
         if (pending != null && !pending.test) {
-            ReminderScheduler.show(this, Reminder(pending.id, ReminderKind.DOSE, java.time.LocalDateTime.now(),
+            val posted = ReminderScheduler.show(this, Reminder(pending.id, ReminderKind.DOSE, java.time.LocalDateTime.now(),
                 "服药提醒", "闹钟已停止，有 ${pending.count} 项提醒待查看。"))
+            if (posted) DoseReminderDelivery.record(this, pending.doses)
         }
         stopSelf()
     }
@@ -164,6 +165,11 @@ class MedicationAlarmService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        if (!requested.test && ReminderScheduler.canNotify(this) &&
+            getSystemService(NotificationManager::class.java).getNotificationChannel(MedicationAlarm.CHANNEL)?.importance !=
+            NotificationManager.IMPORTANCE_NONE) {
+            DoseReminderDelivery.record(this, requested.doses)
+        }
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, if (requested.test) 15_000L else 120_000L)
         releasePlayer()
@@ -190,7 +196,12 @@ class MedicationAlarmService : Service() {
             media.isLooping = true
             media.setDataSource(this, source)
             media.setOnPreparedListener {
-                if (player === it && runCatching { it.start() }.isFailure) nextSource()
+                if (player === it) {
+                    if (runCatching { it.start() }.isFailure) nextSource()
+                    else session?.takeUnless(AlarmSession::test)?.let { ringing ->
+                        DoseReminderDelivery.record(this, ringing.doses)
+                    }
+                }
             }
             media.setOnErrorListener { failed, _, _ ->
                 if (player === failed) nextSource()

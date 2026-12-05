@@ -14,7 +14,11 @@ import java.time.temporal.ChronoUnit
 internal const val MAX_PILL_BOX_DIMENSION = 12
 
 @Serializable
-internal data class PillBoxSlot(val label: String = "", val time: LocalTime? = null)
+internal data class PillBoxSlot(
+    val label: String = "",
+    val time: LocalTime? = null,
+    val contents: List<String>? = null,
+)
 
 @Serializable
 internal data class PillBox(
@@ -80,6 +84,16 @@ internal fun CareState.preparationTable(date: LocalDate): PreparationTable {
         PreparationRow(medicine, amounts)
     }
     return PreparationTable(date, rows)
+}
+
+internal fun CareState.freezeLegacyPillBoxes(referenceDate: LocalDate): CareState {
+    if (pillBoxes.none { box -> box.slots.any { it.contents == null } }) return this
+    val table = preparationTable(referenceDate)
+    return copy(pillBoxes = pillBoxes.map { box ->
+        box.copy(slots = box.slots.map { slot ->
+            if (slot.contents != null) slot else slot.copy(contents = slot.time?.let(table::groupAt).orEmpty())
+        })
+    })
 }
 
 internal fun Writer.writePreparationCsv(table: PreparationTable) {

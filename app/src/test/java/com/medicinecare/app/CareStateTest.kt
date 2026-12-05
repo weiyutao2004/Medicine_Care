@@ -55,6 +55,19 @@ class CareStateTest {
     }
 
     @Test
+    fun aDoseCannotBeSnoozedBeforeItsCurrentDueTime() {
+        assertSame(initial, initial.snooze(task, task.scheduled.minusMinutes(1)))
+        val postponed = initial.snooze(task, task.scheduled)
+        val due = task.scheduled.plusMinutes(initial.snoozeMinutes.toLong())
+        assertSame(postponed, postponed.snooze(task, due.minusSeconds(1)))
+        assertEquals(due.plusMinutes(initial.snoozeMinutes.toLong()), postponed.snooze(task, due).doses[task.id]?.snoozedUntil)
+        val early = initial.copy(doses = mapOf(task.id to DoseRecord(task, DoseStatus.SNOOZED,
+            snoozedUntil = task.scheduled.minusMinutes(10))))
+        assertEquals(initial, early.discardEarlySnoozes())
+        assertSame(postponed, postponed.discardEarlySnoozes())
+    }
+
+    @Test
     fun pausingAndReplacingAPlanPreservePreviouslyRecordedSlots() {
         val taken = initial.take(task, BigDecimal.ONE, now, now)
         val pause = taken.saveMedicine(taken.medicine(medicine.id).copy(plan = medicine.plan!!.copy(paused = true)))

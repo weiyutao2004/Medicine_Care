@@ -64,4 +64,15 @@ class PreparationTest {
         assertTrue(deleted.stockChanges.isEmpty())
         assertTrue(careJson.decodeFromString(CareState.serializer(), "{}").pillBoxes.isEmpty())
     }
+
+    @Test
+    fun legacyBoxesAreFilledOnceAndTheirContentsStayStaticWhenThePlanChanges() {
+        val legacyBox = PillBox(name = "早格", rows = 1, columns = 1, slots = listOf(PillBoxSlot("早", morning)))
+        val old = CareState(medicines = listOf(medicine), pillBoxes = listOf(legacyBox))
+        val migrated = old.freezeLegacyPillBoxes(day)
+        assertEquals(listOf("=示例药 · 1/2 片"), migrated.pillBoxes.single().slots.single().contents)
+        val changed = migrated.saveMedicine(medicine.copy(plan = plan.copy(dosesByTime = emptyMap())))
+        assertEquals(listOf("=示例药 · 1/4 片"), changed.preparationTable(day).groupAt(morning))
+        assertEquals(migrated.pillBoxes, changed.freezeLegacyPillBoxes(day).pillBoxes)
+    }
 }

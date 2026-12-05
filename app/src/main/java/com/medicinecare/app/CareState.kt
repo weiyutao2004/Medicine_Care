@@ -321,9 +321,18 @@ internal data class CareState(
     }
 
     fun snooze(task: DoseTask, now: LocalDateTime): CareState {
-        if (doses[task.id]?.status in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED)) return this
+        val previous = doses[task.id]
+        if (previous?.status in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED) ||
+            now < (previous?.snoozedUntil ?: task.scheduled)) return this
         val record = DoseRecord(task, DoseStatus.SNOOZED, snoozedUntil = now.plusMinutes(snoozeMinutes.toLong()))
         return copy(doses = doses + (task.id to record))
+    }
+
+    fun discardEarlySnoozes(): CareState {
+        val valid = doses.filterValues {
+            it.status != DoseStatus.SNOOZED || it.snoozedUntil?.let { due -> due > it.task.scheduled } != false
+        }
+        return if (valid.size == doses.size) this else copy(doses = valid)
     }
 
     fun skip(task: DoseTask): CareState {

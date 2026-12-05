@@ -37,6 +37,51 @@ class MedicineManagementTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun laterReminderRequiresTheCurrentDoseToHaveBeenDeliveredAndStopped() {
+        val context = compose.activity
+        val receipts = context.getSharedPreferences("dose-reminder-delivery", Context.MODE_PRIVATE)
+        val store = CareStore.get(context)
+        val original = runBlocking { store.load() }
+        check(original.attachments().isEmpty()) { "Use a test installation without personal attachments." }
+        val now = LocalDateTime.now().withSecond(0).withNano(0)
+        val future = now.plusHours(4)
+        val dueMedicine = Medicine(name = "已到点测试药", unit = "片", stock = BigDecimal.TEN,
+            plan = Plan(dose = BigDecimal.ONE, times = listOf(now.toLocalTime()), start = now.toLocalDate()))
+        val laterMedicine = Medicine(name = "未到点测试药", unit = "片", stock = BigDecimal.TEN,
+            plan = Plan(dose = BigDecimal.ONE, times = listOf(future.toLocalTime()), start = future.toLocalDate()))
+        val state = CareState(medicines = listOf(dueMedicine, laterMedicine), remindersEnabled = false)
+        val due = state.tasksOn(now.toLocalDate()).single { it.medicineId == dueMedicine.id }
+        val later = state.tasksOn(future.toLocalDate()).single { it.medicineId == laterMedicine.id }
+        val dueReceipt = AlarmDose(due.id, due.scheduled, due.amount)
+        val previousAlarm = MedicationAlarm.active.value
+        val postpone = compose.onNodeWithText("稍后提醒")
+        try {
+            runBlocking { store.update { state } }
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithTag("dose-task-${due.id}").fetchSemanticsNodes().isNotEmpty()
+            }
+            postpone.assertDoesNotExist()
+            MedicationAlarm.publish(AlarmSession("测试闹钟", privateDetails = false, test = false,
+                doses = listOf(dueReceipt)))
+            DoseReminderDelivery.record(context, listOf(dueReceipt, AlarmDose(later.id, later.scheduled, later.amount)))
+            postpone.assertDoesNotExist()
+
+            MedicationAlarm.publish(null)
+            compose.waitUntil(15_000) { compose.onAllNodesWithText("稍后提醒").fetchSemanticsNodes().size == 1 }
+            compose.onNode(hasText("稍后提醒") and hasAnyAncestor(hasTestTag("dose-task-${due.id}")))
+                .performScrollTo().performClick()
+            compose.waitUntil(15_000) { store.state.value?.doses?.get(due.id)?.status == DoseStatus.SNOOZED }
+            assertEquals(setOf(due.id), store.state.value?.doses?.keys)
+            assertEquals(state.medicines, store.state.value?.medicines)
+            postpone.assertDoesNotExist()
+        } finally {
+            MedicationAlarm.publish(previousAlarm)
+            receipts.edit().remove(due.id).remove(later.id).apply()
+            runBlocking { store.update { original } }
+        }
+    }
+
+    @Test
     fun managementCanSkipAndDeleteWhileStockAndHistoryRemainReadable() {
         val context = compose.activity
         assumeFalse(context.getSystemService(KeyguardManager::class.java).isDeviceSecure)
@@ -52,6 +97,7 @@ class MedicineManagementTest {
         val seeded = CareState(medicines = listOf(medication), remindersEnabled = false).countStock(medication.id, stock, now)
         try {
             runBlocking { store.update { seeded } }
+            DoseReminderDelivery.record(context, seeded.tasksOn(now.toLocalDate()).map { AlarmDose(it.id, it.scheduled, it.amount) })
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithText("库存测试药 · 1 片").fetchSemanticsNodes().isNotEmpty()
             }
@@ -165,9 +211,9 @@ class MedicineManagementTest {
             enterAdmin()
             tap("添加药品")
             val inputs = compose.onAllNodes(hasSetTextAction())
-            inputs[0].performTextInput("无板盒装测试药")
             tap("按板统计")
             compose.onNodeWithText("每盒有几板（选填）").assertDoesNotExist()
+            inputs[0].performTextInput("无板盒装测试药")
             inputs[2].performScrollTo().performTextInput("20")
             inputs[3].performScrollTo().performTextInput("2")
             inputs[4].performScrollTo().performTextInput("3")

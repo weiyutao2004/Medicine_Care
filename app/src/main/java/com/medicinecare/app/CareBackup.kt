@@ -84,7 +84,7 @@ internal object CareBackup {
             }
             val restored = store.update { current ->
                 authorized()
-                snapshot.copy(deviceLockEnabled = current.deviceLockEnabled)
+                snapshot.discardEarlySnoozes().copy(deviceLockEnabled = current.deviceLockEnabled)
             }
             val active = restored.attachments().mapNotNull { it.path }.toSet()
             withContext(Dispatchers.IO) { staged.values.filterNot { it.name in active }.forEach { it.delete() } }

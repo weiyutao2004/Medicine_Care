@@ -80,6 +80,7 @@ internal class CareViewModel(private val application: Application) : AndroidView
     private val access = AdminAccess(application)
     val sharedArchives = SharedArchiveRepository(application)
     val archiveSync = ArchiveSyncRepository(application)
+    val deliveredDoseReminders = DoseReminderDelivery.observe(application)
     private var backgroundAt: Long? = null
     val state = store.state
     var sheet by mutableStateOf<Sheet?>(null)
@@ -263,7 +264,17 @@ internal class CareViewModel(private val application: Application) : AndroidView
     fun respondToDose(task: DoseTask, postpone: Boolean) = commit { before ->
         if (!postpone) requireAdmin()
         if (before.medicines.none { it.id == task.medicineId && !it.archived }) before
-        else if (postpone) before.snooze(task, LocalDateTime.now()) else before.skip(task)
+        else if (!postpone) before.skip(task) else {
+            val current = before.doseTask(task.id) ?: return@commit before
+            val due = before.doses[current.id]?.snoozedUntil ?: current.scheduled
+            val now = LocalDateTime.now()
+            val ringing = MedicationAlarm.active.value?.doses.orEmpty().any { it.id == current.id && it.at == due }
+            require(before.medicine(current.medicineId).plan?.paused == false && now >= due &&
+                DoseReminderDelivery.wasDelivered(application, current, due) && !ringing) {
+                "请等这次服药提醒结束后再延后。"
+            }
+            before.snooze(current, now)
+        }
     }
 
     fun saveVisit(visit: Visit, eventId: String?, editing: Boolean, done: () -> Unit) {
@@ -494,6 +505,8 @@ internal fun CareApp(model: CareViewModel = viewModel(), resumeCount: Int = 0) {
 @Composable
 private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) {
     val tab = model.tab
+    val deliveries by model.deliveredDoseReminders.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val ringing by MedicationAlarm.active.collectAsStateWithLifecycle()
     val now by produceState(initialValue = LocalDateTime.now()) {
         while (true) {
             value = LocalDateTime.now()
@@ -519,7 +532,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
         model.tab = it
     }, snackbar = snackbar) {
         when (tab) {
-            Tab.TODAY -> TodayPage(state, now, show, model)
+            Tab.TODAY -> TodayPage(state, now, show, model, deliveries, ringing?.doses.orEmpty())
             Tab.RECORD -> RecordPage(model.isAdmin, show)
             Tab.INVENTORY -> InventoryPage(state, now.toLocalDate(), model.isAdmin, show)
             Tab.PREPARATION -> PreparationPage(state, now.toLocalDate(), show, model)
@@ -781,6 +794,8 @@ internal fun TodayPage(
     now: LocalDateTime,
     show: (Sheet) -> Unit,
     model: CareViewModel? = null,
+    deliveries: Map<String, String> = emptyMap(),
+    ringing: List<AlarmDose> = emptyList(),
 ) {
     val weekdays = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
     val date = now.toLocalDate().format(dateLabel)
@@ -868,7 +883,8 @@ internal fun TodayPage(
     tasks.forEach { task ->
         val record = state.doses[task.id]
         val medicine = state.medicine(task.medicineId)
-        val waiting = (record?.snoozedUntil ?: task.scheduled) <= now
+        val reminderAt = record?.snoozedUntil ?: task.scheduled
+        val waiting = reminderAt <= now
         val status = when {
             record?.status == DoseStatus.TAKEN -> "已服用"
             record?.status == DoseStatus.SKIPPED -> "已跳过"
@@ -876,7 +892,7 @@ internal fun TodayPage(
             waiting -> "待确认"
             else -> "待服用"
         }
-        Panel {
+        Panel(Modifier.testTag("dose-task-${task.id}")) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 MedicineThumbnail(medicine, Modifier.padding(end = 8.dp),
                     onClick = openPhotos?.let { action -> { action(medicine.id) } })
@@ -901,7 +917,10 @@ internal fun TodayPage(
                     }
                     else -> {
                         Button(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }, Modifier.heightIn(min = 52.dp)) { Text("已服用") }
-                        TextButton(onClick = { model.respondToDose(task, true) }) { Text("稍后提醒") }
+                        if (waiting && medicine.plan?.paused == false && deliveries[task.id] == reminderAt.toString() &&
+                            ringing.none { it.id == task.id && it.at == reminderAt }) {
+                            TextButton(onClick = { model.respondToDose(task, true) }) { Text("稍后提醒") }
+                        }
                         if (model.isAdmin) {
                             TextButton(onClick = { model.respondToDose(task, postpone = false) }) { Text("跳过") }
                         }

@@ -19,7 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -42,7 +42,6 @@ internal fun PreparationPage(
     var input by rememberSaveable(today) { mutableStateOf(tomorrow.toString()) }
     val date = runCatching { LocalDate.parse(input.trim()) }.getOrNull()
     val table = remember(state.medicines, state.doses, date) { date?.let(state::preparationTable) }
-    val usage = remember(state.pillBoxes) { state.pillBoxes.flatMap { box -> box.slots.mapNotNull { it.time } }.groupingBy { it }.eachCount() }
     val isAdmin = model?.isAdmin == true
 
     PageHeader("分药")
@@ -62,27 +61,23 @@ internal fun PreparationPage(
     Section("药盒")
     if (state.pillBoxes.isEmpty()) Body("尚未设置药盒。")
     if (isAdmin) OutlinedButton(onClick = { show(Sheet.PillBoxForm(date = date ?: tomorrow)) }) { Text("添加药盒") }
-    val groups = remember(table) { table?.let { snapshot -> snapshot.times.associateWith(snapshot::groupAt) }.orEmpty() }
-    if (groups.keys.any { usage.getOrDefault(it, 0) > 1 }) {
-        Failure("同一天的部分服药组合被放进多个格子，请核对。")
+    val boxes = remember(state.pillBoxes, state.medicines, state.doses, tomorrow) {
+        state.freezeLegacyPillBoxes(tomorrow).pillBoxes
     }
-    if (state.pillBoxes.isNotEmpty()) {
-        val unassigned = groups.keys - usage.keys
-        if (unassigned.isNotEmpty()) Body("未分配药盒 · ${unassigned.joinToString("、") { it.format(hourMinute) }}")
-    }
-    state.pillBoxes.forEach { box ->
+    boxes.forEach { box ->
         key(box.id) {
-            Panel {
+            Panel(Modifier.testTag("pill-box-${box.id}")) {
                 Title(box.name)
                 Body("${box.rows} 行 × ${box.columns} 列")
                 PillBoxGrid(box.rows, box.columns) { row, column ->
                     val index = row * box.columns + column
-                    val time = box.slots.getOrNull(index)?.time
-                    val medicines = groups[time].orEmpty()
+                    val slot = box.slots.getOrNull(index)
+                    val time = slot?.time
+                    val medicines = slot?.contents.orEmpty()
                     Title(box.slotLabel(index))
                     if (time == null) Body("空格") else {
                         Body(time.format(hourMinute))
-                        if (medicines.isEmpty()) Body("当日无待分药品")
+                        if (medicines.isEmpty()) Body("待补充分药内容")
                         medicines.forEach { Body(it) }
                     }
                 }
@@ -278,38 +273,15 @@ internal fun PillBoxEditor(previous: PillBox?, table: PreparationTable, close: (
             box.slots.mapIndexed { index, slot -> "${index / box.columns},${index % box.columns}" to slot }.toMap()
         }.orEmpty())
     }
-    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var selection by rememberSaveable { mutableStateOf<String?>(null) }
     val rows = rowText.trim().toIntOrNull()?.takeIf { it in 1..MAX_PILL_BOX_DIMENSION }
     val columns = columnText.trim().toIntOrNull()?.takeIf { it in 1..MAX_PILL_BOX_DIMENSION }
     val available = name.isNotBlank() && rows != null && columns != null
 
-    val coordinate = editing
-    if (coordinate != null) {
-        val before = slots[coordinate] ?: PillBoxSlot()
-        var label by rememberSaveable(coordinate) { mutableStateOf(before.label) }
-        var time by rememberSaveable(coordinate) { mutableStateOf(before.time?.toString()) }
-        val choices = (table.times + listOfNotNull(before.time)).distinct().sorted()
-        CareDialog("编辑格子", { editing = null }, confirmLabel = "应用格子", confirm = {
-            slots = slots + (coordinate to PillBoxSlot(label.trim(), time?.let(LocalTime::parse)))
-            editing = null
-        }) {
-            Field("格子名称（选填）", label, { label = it.take(40) })
-            FilterChip(selected = time == null, onClick = { time = null }, label = { Text("空格") })
-            if (choices.isEmpty()) Body("选择有用药计划的日期后，即可分配服药组合。")
-            choices.forEach { choice ->
-                FilterChip(selected = time == choice.toString(), onClick = { time = choice.toString() },
-                    label = { Text(choice.format(hourMinute)) })
-                val combination = table.groupAt(choice)
-                if (combination.isEmpty()) Body("当日无待分药品") else combination.forEach { Body(it) }
-            }
-        }
-        return
-    }
     CareDialog(if (previous == null) "添加药盒" else "编辑药盒", close, confirmEnabled = available, confirm = {
         if (rows != null && columns != null) save(PillBox(boxId, name.trim(), rows, columns,
-            List(rows * columns) { index -> slots["${index / columns},${index % columns}"] ?: PillBoxSlot() }))
+            List(rows * columns) { index -> slots["${index / columns},${index % columns}"] ?: PillBoxSlot(contents = emptyList()) }))
     }) {
-        val focus = LocalFocusManager.current
         Field("药盒名称", name, { name = it.take(60) })
         Field("行数", rowText, { rowText = it.take(2) }, number = true)
         Field("列数", columnText, { columnText = it.take(2) }, number = true)
@@ -318,14 +290,31 @@ internal fun PillBoxEditor(previous: PillBox?, table: PreparationTable, close: (
             if (previous != null && (rows < previous.rows || columns < previous.columns)) {
                 Body("保存后，新尺寸以外的格子会被移除。")
             }
-            PillBoxGrid(rows, columns) { row, column ->
-                val coordinateKey = "$row,$column"
-                val slot = slots[coordinateKey]
-                val label = slot?.label.orEmpty().ifBlank { "${row + 1} 行 ${column + 1} 列" }
-                TextButton(onClick = { focus.clearFocus(); editing = coordinateKey }) { Text(label) }
-                Body(slot?.time?.format(hourMinute) ?: "未分配")
-                slot?.time?.let(table::groupAt)?.forEach { Body(it) }
+            Body("先选服药组合，再点要放入的格子。")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = selection == "", onClick = { selection = "" }, label = { Text("空格") })
+                table.times.forEach { time ->
+                    FilterChip(selected = selection == time.toString(), onClick = { selection = time.toString() },
+                        label = { Text(time.format(hourMinute)) }, modifier = Modifier.testTag("pill-box-time-$time"))
+                }
             }
+            val time = selection?.takeIf { it.isNotEmpty() }?.let(LocalTime::parse)
+            val group = time?.let(table::groupAt).orEmpty()
+            group.forEach { Body(it) }
+            repeat(rows * columns) { index ->
+                val row = index / columns
+                val column = index % columns
+                val coordinate = "$row,$column"
+                val slot = slots[coordinate]
+                val label = slot?.label.orEmpty().ifBlank { "${row + 1} 行 ${column + 1} 列" }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        slots = slots + (coordinate to PillBoxSlot(slot?.label.orEmpty(), time, group))
+                    }, enabled = selection != null, modifier = Modifier.testTag("pill-box-slot-$index")) { Text(label) }
+                    Body(slot?.time?.format(hourMinute) ?: "空格")
+                }
+            }
+            Body("保存后的药盒内容用于长期核对。")
         }
     }
 }

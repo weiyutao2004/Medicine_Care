@@ -91,13 +91,9 @@ internal class CareStore private constructor(private val context: Context) {
 
     suspend fun update(transform: (CareState) -> CareState): CareState = lock.withLock {
         val before = read()
-        val after = transform(before)
+        val after = transform(before).freezeLegacyPillBoxes(java.time.LocalDate.now().plusDays(1))
         if (after == before) return@withLock before
-        val encoded = careJson.encodeToString(CareState.serializer(), after).toByteArray(Charsets.UTF_8)
-        val snapshots = encoded.indices.step(128 * 1024).mapIndexed { index, start ->
-            CareSnapshot(index, encoded.copyOfRange(start, minOf(encoded.size, start + 128 * 1024)))
-        }
-        dao.replace(snapshots)
+        persist(after)
         current.value = after
         val active = after.attachments().mapNotNull { it.path }.toSet()
         val removed = before.attachments().filter { it.path != null && it.path !in active }
@@ -147,6 +143,14 @@ internal class CareStore private constructor(private val context: Context) {
         ReminderScheduler.refresh(context, read(), replaceOverdue = true)
     }
 
+    private suspend fun persist(state: CareState) {
+        val encoded = careJson.encodeToString(CareState.serializer(), state).toByteArray(Charsets.UTF_8)
+        val snapshots = encoded.indices.step(128 * 1024).mapIndexed { index, start ->
+            CareSnapshot(index, encoded.copyOfRange(start, minOf(encoded.size, start + 128 * 1024)))
+        }
+        dao.replace(snapshots)
+    }
+
     private suspend fun read(): CareState {
         current.value?.let { return it }
         val chunks = dao.read()
@@ -155,8 +159,10 @@ internal class CareStore private constructor(private val context: Context) {
             chunks.forEach { output.write(it.contents) }
             careJson.decodeFromString(CareState.serializer(), output.toString(Charsets.UTF_8.name()))
         }
-        current.value = stored
-        return stored
+        val migrated = stored.discardEarlySnoozes().freezeLegacyPillBoxes(java.time.LocalDate.now().plusDays(1))
+        if (migrated != stored) persist(migrated)
+        current.value = migrated
+        return migrated
     }
 
     companion object {

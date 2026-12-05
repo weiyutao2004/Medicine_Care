@@ -85,19 +85,24 @@ class PreparationUiTest {
             assertTrue(model.authError ?: "Administrator setup did not complete", model.isAdmin)
             tab("PREPARATION")
             tap("添加药盒")
-            compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[0].performTextInput("测试药盒")
-            tap("1 行 1 列")
-            waitFor(hasText("编辑格子") and hasAnyAncestor(isDialog()))
-            compose.onNode(hasText("08:00") and hasAnyAncestor(isDialog()) and hasClickAction())
-                .performClick()
-            tap("应用格子", scroll = false)
-            waitFor(hasText("添加药盒") and hasAnyAncestor(isDialog()))
+            compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[0].performTextReplacement("测试药盒")
+            compose.onNodeWithTag("pill-box-time-08:00").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("pill-box-slot-0").performScrollTo().performClick()
             tap("保存", scroll = false)
             compose.waitUntil(15_000) { model.sheet == null && store.state.value?.pillBoxes?.size == 1 }
-            assertEquals(at, store.state.value?.pillBoxes?.single()?.slots?.first()?.time)
+            val box = requireNotNull(store.state.value).pillBoxes.single()
+            assertEquals(at, box.slots.first().time)
+            assertEquals(listOf("药盒测试药 · 1/4 片"), box.slots.first().contents)
+            runBlocking {
+                store.update {
+                    it.saveMedicine(medicine.copy(plan = medicine.plan!!.copy(dose = BigDecimal("0.5"))))
+                }
+            }
+            assertEquals(box, store.state.value?.pillBoxes?.single())
             // Bring the whole card into view vertically before checking the first column of its horizontal grid.
             compose.onNodeWithText("编辑药盒").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("药盒测试药 · 1/4 片").assertIsDisplayed()
+            compose.onNode(hasText("药盒测试药 · 1/4 片") and hasAnyAncestor(hasTestTag("pill-box-${box.id}")))
+                .assertIsDisplayed()
             tap("删除药盒")
             compose.onNodeWithTag("permanent-action-password").performTextReplacement("135790")
             tap("确认删除", scroll = false)
