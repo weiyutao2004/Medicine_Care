@@ -89,6 +89,7 @@ internal data class DoseRecord(
     val snoozedUntil: LocalDateTime? = null,
     val stockApplied: BigDecimal = BigDecimal.ZERO,
     val manual: Boolean = false,
+    val autoSnoozes: Int = 0,
 )
 
 @Serializable
@@ -317,14 +318,21 @@ internal data class CareState(
             actual = actual,
             stockApplied = applied,
             manual = previous?.manual ?: manual,
+            autoSnoozes = previous?.autoSnoozes ?: 0,
         )))
     }
 
-    fun snooze(task: DoseTask, now: LocalDateTime): CareState {
+    fun snooze(
+        task: DoseTask,
+        now: LocalDateTime,
+        until: LocalDateTime = now.plusMinutes(snoozeMinutes.toLong()),
+        automatic: Boolean = false,
+    ): CareState {
         val previous = doses[task.id]
         if (previous?.status in setOf(DoseStatus.TAKEN, DoseStatus.SKIPPED) ||
             now < (previous?.snoozedUntil ?: task.scheduled)) return this
-        val record = DoseRecord(task, DoseStatus.SNOOZED, snoozedUntil = now.plusMinutes(snoozeMinutes.toLong()))
+        val record = DoseRecord(task, DoseStatus.SNOOZED, snoozedUntil = until,
+            autoSnoozes = (previous?.autoSnoozes ?: 0) + if (automatic) 1 else 0)
         return copy(doses = doses + (task.id to record))
     }
 
@@ -337,7 +345,8 @@ internal data class CareState(
 
     fun skip(task: DoseTask): CareState {
         if (doses[task.id]?.status == DoseStatus.TAKEN) return this
-        return copy(doses = doses + (task.id to DoseRecord(task, DoseStatus.SKIPPED)))
+        return copy(doses = doses + (task.id to DoseRecord(task, DoseStatus.SKIPPED,
+            autoSnoozes = doses[task.id]?.autoSnoozes ?: 0)))
     }
 
     fun undo(taskId: String, now: LocalDateTime): CareState {

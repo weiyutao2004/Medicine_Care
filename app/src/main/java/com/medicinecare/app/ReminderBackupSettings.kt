@@ -19,8 +19,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import kotlin.math.roundToInt
 
 @Composable
 internal fun MedicationAlarmSettings(
@@ -32,6 +35,8 @@ internal fun MedicationAlarmSettings(
 ) {
     val context = LocalContext.current
     var alarm by remember { mutableStateOf(AlarmPreferences.read(context)) }
+    var volume by rememberSaveable(alarm.volumePercent) { mutableFloatStateOf(alarm.volumePercent.toFloat()) }
+    var limitText by rememberSaveable(alarm.autoSnooze.limit) { mutableStateOf(alarm.autoSnooze.limit.toString()) }
     val activeAlarm by MedicationAlarm.active.collectAsState()
     val fullScreen = remember(resumeCount) { AlarmPreferences.canShowOnLockScreen(context) }
     val chooseSound = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -40,6 +45,11 @@ internal fun MedicationAlarmSettings(
             alarm = AlarmPreferences.read(context)
             notify("闹钟铃声已更新")
         }
+    }
+
+    fun saveAutoSnooze(auto: AlarmAutoSnooze) = model.runAdminOperation {
+        AlarmPreferences.setAutoSnooze(context, auto)
+        alarm = AlarmPreferences.read(context)
     }
 
     Panel {
@@ -71,7 +81,54 @@ internal fun MedicationAlarmSettings(
         }
         Body(if (alarm.confirmOnDismiss) "点「关闭并确认服药」会按本次响铃的计划剂量记录并扣减库存。"
             else "关闭闹钟后，请手动确认服药。")
+        HorizontalDivider()
+        Row(
+            Modifier.fillMaxWidth().toggleable(value = alarm.autoSnooze.enabled, role = Role.Checkbox,
+                onValueChange = { saveAutoSnooze(alarm.autoSnooze.copy(enabled = it)) }).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Checkbox(checked = alarm.autoSnooze.enabled, onCheckedChange = null)
+            Text("闹钟超时后自动延后")
+        }
+        if (alarm.autoSnooze.enabled) {
+            Body("无人操作、闹钟自动停铃后，按以下设置重新提醒仍待确认的剂量。")
+            Title("自动延后间隔")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AlarmAutoSnooze.intervals.forEach { minutes ->
+                    FilterChip(
+                        selected = alarm.autoSnooze.minutes == minutes,
+                        onClick = { saveAutoSnooze(alarm.autoSnooze.copy(minutes = minutes)) },
+                        label = { Text("自动 $minutes 分钟") },
+                    )
+                }
+            }
+            val limit = limitText.trim().toIntOrNull()?.takeIf { it > 0 }
+            Field("最多自动延后次数", limitText, { limitText = it }, number = true,
+                supporting = if (limit == null) "请输入正整数。" else "按每剂药计算，首次响铃不计入次数。")
+            if (limitText != alarm.autoSnooze.limit.toString()) {
+                TextButton(enabled = limit != null, onClick = {
+                    if (limit != null) saveAutoSnooze(alarm.autoSnooze.copy(limit = limit))
+                }) { Text("保存自动延后次数") }
+            }
+        }
+        HorizontalDivider()
         Body("铃声 · ${alarm.soundName ?: "系统默认闹钟铃声"}")
+        Title("应用闹钟音量 · ${volume.roundToInt()}%")
+        Slider(
+            value = volume,
+            onValueChange = { volume = it },
+            onValueChangeFinished = {
+                model.runAdminOperation {
+                    AlarmPreferences.setVolume(context, volume.roundToInt())
+                    alarm = AlarmPreferences.read(context)
+                }
+            },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "应用闹钟音量" },
+            valueRange = 0f..100f,
+            steps = 19,
+        )
+        Body("实际响度以系统闹钟音量为上限。")
         Body(
             when {
                 !hasNotificationPermission -> "需要开启通知，才能显示锁屏闹钟界面。"

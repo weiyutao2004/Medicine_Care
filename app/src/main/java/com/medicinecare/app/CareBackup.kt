@@ -174,7 +174,7 @@ private fun CareState.checkBackup() {
             (medicine.plan == null || (medicine.plan.dose.signum() > 0 && medicine.plan.times.isNotEmpty() &&
                 medicine.plan.dosesByTime.all { (time, dose) -> time in medicine.plan.times && dose.signum() > 0 }))
     })
-    require(doses.all { (key, record) -> key == record.task.id && record.task.medicineId in medicineIds })
+    require(doses.all { (key, record) -> key == record.task.id && record.task.medicineId in medicineIds && record.autoSnoozes >= 0 })
     require(stockChanges.all { it.medicineId in medicineIds } && stockChanges.distinctBy { it.id }.size == stockChanges.size)
     require(pickups.all { pickup -> pickup.lines.all { it.medicineId in medicineIds && it.amount.signum() > 0 } })
     require(events.all { it.leadDays in 0..365 })

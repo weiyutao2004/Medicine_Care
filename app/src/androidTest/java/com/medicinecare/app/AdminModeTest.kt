@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -34,7 +35,7 @@ class AdminModeTest {
         val prefs = context.getSharedPreferences("administrator", Context.MODE_PRIVATE)
         val store = CareStore.get(context)
         val originalSymptoms = runBlocking { store.load().symptoms }
-        val originalConfirmOnDismiss = AlarmPreferences.read(context).confirmOnDismiss
+        val originalAlarm = AlarmPreferences.read(context)
         val symptomText = "测试病情 ${id().take(8)}"
         try {
             compose.waitUntil(15_000) {
@@ -103,6 +104,8 @@ class AdminModeTest {
             }
 
             AlarmPreferences.setConfirmOnDismiss(context, false)
+            AlarmPreferences.setAutoSnooze(context, AlarmAutoSnooze())
+            AlarmPreferences.setVolume(context, 100)
             compose.onNodeWithText("应用设置").performClick()
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithText("管理员口令已重设").fetchSemanticsNodes().isEmpty()
@@ -113,9 +116,20 @@ class AdminModeTest {
             autoConfirm.assertIsOn().performScrollTo().performTouchInput { click() }
             compose.waitUntil(10_000) { !AlarmPreferences.read(context).confirmOnDismiss }
             autoConfirm.assertIsOff()
+
+            compose.onNodeWithText("闹钟超时后自动延后").performScrollTo().assertIsOff().performClick()
+            compose.waitUntil(10_000) { AlarmPreferences.read(context).autoSnooze.enabled }
+            compose.onNodeWithText("自动 15 分钟").performScrollTo().performClick()
+            compose.waitUntil(10_000) { AlarmPreferences.read(context).autoSnooze.minutes == 15 }
+            assertEquals(1, AlarmPreferences.read(context).autoSnooze.limit)
+            compose.onNodeWithContentDescription("应用闹钟音量").performScrollTo()
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(35f) }
+            compose.waitUntil(10_000) { AlarmPreferences.read(context).volumePercent == 35 }
         } finally {
             runBlocking { store.update { it.copy(symptoms = originalSymptoms) } }
-            AlarmPreferences.setConfirmOnDismiss(context, originalConfirmOnDismiss)
+            AlarmPreferences.setConfirmOnDismiss(context, originalAlarm.confirmOnDismiss)
+            AlarmPreferences.setAutoSnooze(context, originalAlarm.autoSnooze)
+            AlarmPreferences.setVolume(context, originalAlarm.volumePercent)
             prefs.edit().clear().apply()
         }
     }

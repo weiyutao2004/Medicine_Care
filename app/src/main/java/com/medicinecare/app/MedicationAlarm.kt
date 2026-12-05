@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
+import java.time.LocalDateTime
 
 @Serializable
 internal data class AlarmSession(
@@ -60,7 +61,9 @@ internal data class AlarmSession(
 
 internal object MedicationAlarm {
     const val DISMISS = "com.medicinecare.app.DISMISS_MEDICATION_ALARM"
+    const val TIMEOUT = "com.medicinecare.app.MEDICATION_ALARM_TIMEOUT"
     const val SESSION_TOKEN = "alarm-token"
+    const val STOPPED_AT = "alarm-stopped-at"
     private const val SESSION = "alarm-session"
     const val NOTIFICATION_ID = 8421
     const val CHANNEL = "medication-alarm"
@@ -92,10 +95,22 @@ internal object MedicationAlarm {
 
     // Android matches stopService by the explicit component, regardless of the Intent instance.
     @android.annotation.SuppressLint("ImplicitSamInstance")
-    fun stop(context: Context, token: String? = null) {
-        if (token != null && active.value?.token != token) return
-        publish(null)
+    fun stop(context: Context, token: String? = null): Boolean {
+        if (token == null) publish(null) else {
+            val session = current.value?.takeIf { it.token == token } ?: return false
+            if (!current.compareAndSet(session, null)) return false
+        }
         context.stopService(Intent(context, MedicationAlarmService::class.java))
+        return true
+    }
+
+    fun finishByTimeout(context: Context, token: String, stoppedAt: LocalDateTime = LocalDateTime.now()) {
+        val expired = active.value?.takeIf { it.token == token } ?: return
+        if (!stop(context, token) || expired.test) return
+        context.sendBroadcast(Intent(context, ReminderReceiver::class.java)
+            .setAction(TIMEOUT)
+            .putExtra(SESSION, careJson.encodeToString(AlarmSession.serializer(), expired))
+            .putExtra(STOPPED_AT, stoppedAt.toString()))
     }
 
     fun notification(context: Context, session: AlarmSession): Notification {
@@ -127,13 +142,7 @@ internal object MedicationAlarm {
 class MedicationAlarmService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable {
-        val pending = session
-        if (pending != null && !pending.test) {
-            val posted = ReminderScheduler.show(this, Reminder(pending.id, ReminderKind.DOSE, java.time.LocalDateTime.now(),
-                "服药提醒", "闹钟已停止，有 ${pending.count} 项提醒待查看。"))
-            if (posted) DoseReminderDelivery.record(this, pending.doses)
-        }
-        stopSelf()
+        session?.let { MedicationAlarm.finishByTimeout(this, it.token) }
     }
     private val alarmAudio = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ALARM)
@@ -141,6 +150,7 @@ class MedicationAlarmService : Service() {
         .build()
     private var player: MediaPlayer? = null
     private var session: AlarmSession? = null
+    private var volume = 1f
     private val audioFocus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         .setAudioAttributes(alarmAudio)
         .setOnAudioFocusChangeListener { change ->
@@ -156,6 +166,7 @@ class MedicationAlarmService : Service() {
             return START_NOT_STICKY
         }
         session = requested
+        volume = AlarmPreferences.read(this).volumePercent / 100f
         MedicationAlarm.publish(requested)
         try {
             val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
@@ -192,6 +203,7 @@ class MedicationAlarmService : Service() {
         }
         try {
             media.setAudioAttributes(alarmAudio)
+            media.setVolume(volume, volume)
             media.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
             media.isLooping = true
             media.setDataSource(this, source)

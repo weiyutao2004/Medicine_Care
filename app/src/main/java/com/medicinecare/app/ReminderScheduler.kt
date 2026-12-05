@@ -153,9 +153,15 @@ class ReminderReceiver : BroadcastReceiver() {
         val dismissed = if (intent.action == MedicationAlarm.DISMISS) {
             val token = intent.getStringExtra(MedicationAlarm.SESSION_TOKEN)
             val session = MedicationAlarm.active.value?.takeIf { it.token == token } ?: return
-            MedicationAlarm.stop(context, session.token)
-            if (!session.confirmsDose || !AlarmPreferences.read(context).confirmOnDismiss) return
+            if (!MedicationAlarm.stop(context, session.token) || !session.confirmsDose ||
+                !AlarmPreferences.read(context).confirmOnDismiss) return
             session
+        } else null
+        val expired = if (intent.action == MedicationAlarm.TIMEOUT) {
+            MedicationAlarm.read(intent)?.takeUnless(AlarmSession::test) ?: return
+        } else null
+        val stoppedAt = if (expired != null) {
+            runCatching { LocalDateTime.parse(intent.getStringExtra(MedicationAlarm.STOPPED_AT)) }.getOrNull() ?: return
         } else null
         val result = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
@@ -163,6 +169,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 val store = CareStore.get(context)
                 if (dismissed != null) {
                     confirmDoses(context, store, dismissed)
+                } else if (expired != null && stoppedAt != null) {
+                    expireDoses(context, store, expired, stoppedAt)
                 } else if (intent.action == ReminderScheduler.ACTION_ALARM) {
                     store.deliverReminders(intent.getLongExtra(ReminderScheduler.EXTRA_TIME, 0))
                 } else {
@@ -171,10 +179,28 @@ class ReminderReceiver : BroadcastReceiver() {
             } catch (failure: Exception) {
                 android.util.Log.e("MedicineCare", "Could not process medication reminder", failure)
                 if (dismissed != null) toast(context, "服药记录保存失败，请在「今天」手动确认。")
+                if (expired != null && expired.doses.isNotEmpty()) {
+                    ReminderScheduler.show(context, Reminder(expired.id, ReminderKind.DOSE, LocalDateTime.now(),
+                        "服药提醒", "未能处理闹钟超时，请在「今天」核对服药任务。"))
+                }
             } finally {
                 result.finish()
             }
         }
+    }
+
+    private suspend fun expireDoses(context: Context, store: CareStore, session: AlarmSession, stoppedAt: LocalDateTime) {
+        var expiration: AlarmExpiration? = null
+        store.update { state ->
+            val settings = AlarmPreferences.read(context)
+            val auto = if (settings.enabled) settings.autoSnooze else settings.autoSnooze.copy(enabled = false)
+            state.expireAlarm(session.doses, stoppedAt, LocalDateTime.now(), auto).also { expiration = it }.state
+        }
+        val pending = requireNotNull(expiration).unconfirmed
+        val first = pending.firstOrNull() ?: return
+        val posted = ReminderScheduler.show(context, Reminder(first.id, ReminderKind.DOSE, stoppedAt,
+            "服药提醒", "闹钟已停止，有 ${pending.size} 项服药待确认。"))
+        if (posted) DoseReminderDelivery.record(context, pending)
     }
 
     private suspend fun confirmDoses(context: Context, store: CareStore, session: AlarmSession) {
