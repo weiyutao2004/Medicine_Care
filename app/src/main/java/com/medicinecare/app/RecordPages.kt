@@ -123,10 +123,11 @@ private fun StockForecastCell(forecast: StockForecast, today: LocalDate) {
         StockForecast.EnoughForPlan -> Body("疗程内够用")
         StockForecast.BeyondCalendar -> Body("预计长期够用")
         is StockForecast.Ends -> {
-            val days = forecast.date.toEpochDay() - today.toEpochDay() + if (forecast.insufficient) 0 else 1
+            val days = forecast.days
             val date = forecast.date.stockDate(today)
             Title(if (days == 0L) "不足 1 天" else "约 $days 天")
             Body(if (forecast.insufficient) "${date}起不足一剂" else "${date}用完")
+            if (days > 0 && forecast.startsOn > today) Body("从 ${forecast.startsOn.stockDate(today)} 起算")
         }
     }
 }

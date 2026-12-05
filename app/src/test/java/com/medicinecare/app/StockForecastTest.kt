@@ -27,11 +27,48 @@ class StockForecastTest {
         val morningDose = state.tasksOn(friday).first()
         val at = friday.atTime(morning)
         val taken = state.take(morningDose, morningDose.amount, at, at)
-        val monday = StockForecast.Ends(friday.plusDays(3), insufficient = false)
+        val monday = StockForecast.Ends(friday.plusDays(3), insufficient = false, startsOn = friday)
         assertEquals(monday, medicine.forecastStock(friday, emptyList()))
         assertEquals(monday, taken.medicine(medicine.id).forecastStock(friday, taken.doses.values.toList()))
-        assertEquals(StockForecast.Ends(friday.plusDays(3), insufficient = true),
+        assertEquals(4L, monday.days)
+        assertEquals(StockForecast.Ends(friday.plusDays(3), insufficient = true, startsOn = friday),
             medicine.copy(stock = BigDecimal("1.75")).forecastStock(friday, emptyList()))
+    }
+
+    @Test
+    fun forecastStopsCountingTodayAfterItsOnlyDoseIsRecordedOrSkipped() {
+        val daily = plan.copy(times = listOf(evening), days = DayOfWeek.entries.toSet())
+        val current = medicine.copy(plan = daily, stock = BigDecimal("120"))
+        val state = CareState(medicines = listOf(current))
+        val dose = state.tasksOn(friday).single()
+        val at = friday.atTime(evening)
+        val before = current.forecastStock(friday, emptyList()) as StockForecast.Ends
+        val taken = state.take(dose, dose.amount, at, at)
+        val afterTaking = taken.medicine(current.id).forecastStock(friday, taken.doses.values.toList()) as StockForecast.Ends
+        val afterSkipping = current.forecastStock(friday, state.skip(dose).doses.values.toList()) as StockForecast.Ends
+
+        assertEquals(120L, before.days)
+        assertEquals(BigDecimal("119"), taken.medicine(current.id).stock)
+        assertEquals(friday.plusDays(1), afterTaking.startsOn)
+        assertEquals(119L, afterTaking.days)
+        assertEquals(before.date, afterTaking.date)
+        assertEquals(120L, afterSkipping.days)
+        assertEquals(before.date.plusDays(1), afterSkipping.date)
+    }
+
+    @Test
+    fun theFirstScheduledDayIsFoundEvenWhenTheForecastSkipsWholeWeeks() {
+        val weekly = plan.copy(times = listOf(evening), days = setOf(DayOfWeek.MONDAY))
+        val current = medicine.copy(plan = weekly, stock = BigDecimal("20"))
+        val firstMonday = friday.plusDays(3)
+        val forecast = current.forecastStock(friday, emptyList()) as StockForecast.Ends
+        assertEquals(firstMonday, forecast.startsOn)
+        assertEquals(firstMonday.plusWeeks(19), forecast.date)
+        assertEquals(134L, forecast.days)
+
+        val shortage = current.copy(stock = BigDecimal("0.5")).forecastStock(friday, emptyList()) as StockForecast.Ends
+        assertEquals(StockForecast.Ends(firstMonday, insufficient = true, startsOn = firstMonday), shortage)
+        assertEquals(0L, shortage.days)
     }
 
     @Test
@@ -40,7 +77,7 @@ class StockForecastTest {
         val state = CareState(medicines = listOf(current))
         val (first, last) = state.tasksOn(friday)
         val snoozed = state.skip(first).snooze(last, friday.plusDays(1).atTime(evening))
-        assertEquals(StockForecast.Ends(friday.plusDays(1), insufficient = false),
+        assertEquals(StockForecast.Ends(friday.plusDays(1), insufficient = false, startsOn = friday.plusDays(1)),
             current.forecastStock(friday, snoozed.doses.values.toList()))
     }
 
@@ -58,7 +95,7 @@ class StockForecastTest {
     fun longForecastsSkipWholeWeeksWithoutShiftingTheLastDose() {
         val daily = plan.copy(times = listOf(evening), days = DayOfWeek.entries.toSet(), dose = BigDecimal("0.01"))
         val large = medicine.copy(plan = daily, stock = BigDecimal("100000000"))
-        assertEquals(StockForecast.Ends(friday.plusDays(9_999_999_999), insufficient = false),
+        assertEquals(StockForecast.Ends(friday.plusDays(9_999_999_999), insufficient = false, startsOn = friday),
             large.forecastStock(friday, emptyList()))
     }
 
@@ -84,10 +121,10 @@ class StockForecastTest {
     @Test
     fun refillWarningRequiresAnExactOrEstimatedShortageBeforeTheEligibleDate() {
         val eligible = friday.plusDays(7)
-        assertTrue(StockForecast.Ends(eligible.minusDays(1), insufficient = false).runsOutBefore(eligible, friday))
-        assertTrue(StockForecast.Ends(eligible.minusDays(1), insufficient = true).runsOutBefore(eligible, friday))
-        assertFalse(StockForecast.Ends(eligible, insufficient = false).runsOutBefore(eligible, friday))
-        assertFalse(StockForecast.Ends(eligible.plusDays(1), insufficient = false).runsOutBefore(eligible, friday))
+        assertTrue(StockForecast.Ends(eligible.minusDays(1), insufficient = false, startsOn = friday).runsOutBefore(eligible, friday))
+        assertTrue(StockForecast.Ends(eligible.minusDays(1), insufficient = true, startsOn = friday).runsOutBefore(eligible, friday))
+        assertFalse(StockForecast.Ends(eligible, insufficient = false, startsOn = friday).runsOutBefore(eligible, friday))
+        assertFalse(StockForecast.Ends(eligible.plusDays(1), insufficient = false, startsOn = friday).runsOutBefore(eligible, friday))
         assertTrue(StockForecast.Empty.runsOutBefore(eligible, friday))
         assertFalse(StockForecast.UnknownStock.runsOutBefore(eligible, friday))
     }

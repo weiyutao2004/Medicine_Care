@@ -56,6 +56,16 @@ class HomePhotoAndForecastTest {
             val tomorrow = now.toLocalDate().plusDays(1)
             val date = (if (tomorrow.year == now.year) "" else "${tomorrow.year}年") + tomorrow.format(dateLabel)
             compose.onNodeWithText("${date}用完").performScrollTo().assertIsDisplayed()
+            runBlocking {
+                store.update { current ->
+                    val dose = current.tasksOn(now.toLocalDate()).single()
+                    current.take(dose, dose.amount, now, now)
+                }
+            }
+            compose.waitUntil(15_000) { compose.onAllNodesWithText("约 1 天").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("约 1 天").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("${date}用完").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("从 $date 起算").performScrollTo().assertIsDisplayed()
 
             tab("SETTINGS")
             tap("管理员入口")

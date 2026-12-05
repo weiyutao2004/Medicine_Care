@@ -10,7 +10,9 @@ internal sealed interface StockForecast {
     data object NoSchedule : StockForecast
     data object EnoughForPlan : StockForecast
     data object BeyondCalendar : StockForecast
-    data class Ends(val date: LocalDate, val insufficient: Boolean) : StockForecast
+    data class Ends(val date: LocalDate, val insufficient: Boolean, val startsOn: LocalDate) : StockForecast {
+        val days get() = date.toEpochDay() - startsOn.toEpochDay() + if (insufficient) 0 else 1
+    }
 }
 
 internal fun StockForecast.runsOutBefore(nextDate: LocalDate, today: LocalDate): Boolean = when (this) {
@@ -36,13 +38,13 @@ internal fun Medicine.forecastStock(today: LocalDate, records: List<DoseRecord>)
         val time = if (date == at.toLocalDate()) at.toLocalTime() else LocalTime.MIN
         date to (time to record.task.amount)
     }.groupBy({ it.first }, { it.second })
-    var hasDoses = false
+    var firstDoseDate: LocalDate? = null
 
     fun consume(date: LocalDate, amount: BigDecimal): StockForecast.Ends? {
-        hasDoses = true
-        if (remaining < amount) return StockForecast.Ends(date, insufficient = true)
+        val startsOn = firstDoseDate ?: date.also { firstDoseDate = it }
+        if (remaining < amount) return StockForecast.Ends(date, insufficient = true, startsOn = startsOn)
         remaining -= amount
-        return if (remaining.signum() == 0) StockForecast.Ends(date, insufficient = false) else null
+        return if (remaining.signum() == 0) StockForecast.Ends(date, insufficient = false, startsOn = startsOn) else null
     }
 
     var firstDay = today.toEpochDay()
@@ -57,7 +59,9 @@ internal fun Medicine.forecastStock(today: LocalDate, records: List<DoseRecord>)
         val safeWeeks = if (remainder.signum() == 0) wholeWeeks - BigDecimal.ONE else wholeWeeks
         val skipped = minOf(safeWeeks, BigDecimal((end - day + 1) / 7)).toLong()
         if (skipped > 0) {
-            hasDoses = true
+            if (firstDoseDate == null) {
+                firstDoseDate = (day..(day + 6)).asSequence().map(LocalDate::ofEpochDay).first(schedule::occursOn)
+            }
             remaining -= weeklyTotal * BigDecimal(skipped)
             day += skipped * 7
         }
@@ -83,7 +87,7 @@ internal fun Medicine.forecastStock(today: LocalDate, records: List<DoseRecord>)
     }
     consumeRegularDays(lastPlanDay)?.let { return it }
     return when {
-        !hasDoses -> StockForecast.NoSchedule
+        firstDoseDate == null -> StockForecast.NoSchedule
         schedule.end != null -> StockForecast.EnoughForPlan
         else -> StockForecast.BeyondCalendar
     }
