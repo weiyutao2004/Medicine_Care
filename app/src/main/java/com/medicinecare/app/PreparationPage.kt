@@ -279,7 +279,6 @@ internal fun PillBoxEditor(previous: PillBox?, table: PreparationTable, close: (
         }.orEmpty())
     }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
-    val focus = LocalFocusManager.current
     val rows = rowText.trim().toIntOrNull()?.takeIf { it in 1..MAX_PILL_BOX_DIMENSION }
     val columns = columnText.trim().toIntOrNull()?.takeIf { it in 1..MAX_PILL_BOX_DIMENSION }
     val available = name.isNotBlank() && rows != null && columns != null
@@ -310,6 +309,7 @@ internal fun PillBoxEditor(previous: PillBox?, table: PreparationTable, close: (
         if (rows != null && columns != null) save(PillBox(boxId, name.trim(), rows, columns,
             List(rows * columns) { index -> slots["${index / columns},${index % columns}"] ?: PillBoxSlot() }))
     }) {
+        val focus = LocalFocusManager.current
         Field("药盒名称", name, { name = it.take(60) })
         Field("行数", rowText, { rowText = it.take(2) }, number = true)
         Field("列数", columnText, { columnText = it.take(2) }, number = true)
