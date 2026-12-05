@@ -158,7 +158,7 @@ class SharedArchiveUiTest {
             tab("RECORD")
             tap("就诊")
             tap("查看详情")
-            compose.onNodeWithText("妈妈的诊所").assertIsDisplayed()
+            compose.onNode(hasText("妈妈的诊所") and hasAnyAncestor(isDialog())).assertIsDisplayed()
             compose.onNodeWithText("更正就诊").assertDoesNotExist()
             tap("查看照片 · 妈妈的照片")
             waitFor(hasTestTag("photo-viewer"))
