@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.*
@@ -286,6 +287,28 @@ internal class CareViewModel(private val application: Application) : AndroidView
         else commit(done) { if (it.symptoms.any { item -> item.id == symptom.id }) it else it.saveSymptom(symptom) }
     }
 
+    fun savePreparation(record: PreparationRecord, editing: Boolean, done: () -> Unit) {
+        if (editing) saveAdmin("修改分药记录", { state ->
+            require(state.preparations.any { it.id == record.id }) { "这条分药记录已删除。" }
+            state.savePreparation(record)
+        }, done)
+        else commit(done) { state ->
+            if (state.preparations.any { it.id == record.id }) state else state.savePreparation(record)
+        }
+    }
+
+    fun savePreparationPhotos(previousId: String?, photos: List<PreparationPhoto>, done: () -> Unit) =
+        saveAdmin(if (previousId == null) "添加分药参考照片" else "编辑分药参考照片", { state ->
+            val boxes = state.pillBoxes.mapTo(hashSetOf()) { it.id }
+            require(photos.all { it.boxId == null || it.boxId in boxes }) { "关联的药盒已删除，请重新选择。" }
+            val existing = state.preparationPhotos
+            require(previousId == null || existing.any { it.attachment.id == previousId }) { "参考照片已删除。" }
+            val received = photos.associateBy { it.attachment.id }
+            val existingIds = existing.mapTo(hashSetOf()) { it.attachment.id }
+            state.copy(preparationPhotos = existing.map { received[it.attachment.id] ?: it } +
+                photos.filterNot { it.attachment.id in existingIds })
+        }, done)
+
     fun saveCarePlan(event: CareEvent, editing: Boolean, done: () -> Unit) {
         if (editing) {
             val action = if (event.status == EventStatus.CANCELLED) "取消${event.kind.label}计划" else "修改${event.kind.label}计划"
@@ -411,6 +434,7 @@ internal enum class Tab(val title: String, val icon: ImageVector) {
     TODAY("今天", Icons.Default.Home),
     RECORD("记一笔", Icons.Default.Favorite),
     INVENTORY("库存", Icons.Default.ShoppingCart),
+    PREPARATION("分药", Icons.AutoMirrored.Filled.List),
     LOG("日志", Icons.Default.DateRange),
     SETTINGS("设置", Icons.Default.Settings),
 }
@@ -429,6 +453,10 @@ internal sealed interface Sheet {
     data class PickupDetail(val id: String) : Sheet
     data class SymptomForm(val item: Symptom? = null) : Sheet
     data class SymptomDetail(val id: String) : Sheet
+    data class PreparationForm(val id: String? = null) : Sheet
+    data class PreparationDetail(val id: String) : Sheet
+    data class PillBoxForm(val id: String? = null, val date: java.time.LocalDate) : Sheet
+    data class PreparationPhotoForm(val id: String? = null) : Sheet
     data object ChooseMedicine : Sheet
     data object BrowseMedicines : Sheet
     data object SortMedicines : Sheet
@@ -494,6 +522,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             Tab.TODAY -> TodayPage(state, now, show, model)
             Tab.RECORD -> RecordPage(model.isAdmin, show)
             Tab.INVENTORY -> InventoryPage(state, now.toLocalDate(), model.isAdmin, show)
+            Tab.PREPARATION -> PreparationPage(state, now.toLocalDate(), show, model)
             Tab.LOG -> CareLogPage(state, model.isAdmin, show)
             Tab.SETTINGS -> AccessPage(state, resumeCount, model, show, notify)
         }
@@ -606,6 +635,39 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             is Sheet.SymptomDetail -> state.symptoms.firstOrNull { it.id == open.id }?.let {
                 SymptomRecordDetail(it, close, show, model)
             }
+            is Sheet.PreparationForm -> {
+                val previous = state.preparations.firstOrNull { it.id == open.id }
+                if (open.id == null || previous != null && model.isAdmin) {
+                    PreparationRecordEditor(previous, close) { record ->
+                        model.savePreparation(record, editing = previous != null) {
+                            if (model.sheet == open) show(Sheet.PreparationDetail(record.id))
+                        }
+                    }
+                }
+            }
+            is Sheet.PreparationDetail -> state.preparations.firstOrNull { it.id == open.id }?.let {
+                PreparationRecordDetail(it, close, show, model)
+            }
+            is Sheet.PillBoxForm -> if (model.isAdmin) {
+                val previous = state.pillBoxes.firstOrNull { it.id == open.id }
+                if (open.id == null || previous != null) {
+                    val table = remember(state.medicines, state.doses, open.date) { state.preparationTable(open.date) }
+                    PillBoxEditor(previous, table, close) { box ->
+                        model.saveAdmin("保存药盒 · ${box.name}", { current ->
+                            require(previous == null || current.pillBoxes.any { it.id == box.id }) { "此药盒已删除。" }
+                            current.savePillBox(box)
+                        }) { if (model.sheet == open) close() }
+                    }
+                }
+            } else Unit
+            is Sheet.PreparationPhotoForm -> if (model.isAdmin) {
+                val previous = state.preparationPhotos.firstOrNull { it.attachment.id == open.id }
+                if (open.id == null || previous != null) {
+                    PreparationPhotoEditor(previous, state.pillBoxes, close) { photos ->
+                        model.savePreparationPhotos(open.id, photos) { if (model.sheet == open) close() }
+                    }
+                }
+            } else Unit
             is Sheet.EventForm -> if (model.isAdmin || open.item == null) {
                 EventEditor(open.kind, open.item, open.suggestedTitle, close, show, model) { event ->
                     model.saveCarePlan(event, editing = open.item != null) {

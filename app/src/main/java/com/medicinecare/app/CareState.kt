@@ -207,6 +207,9 @@ internal data class CareState(
     val managementChanges: List<ManagementChange> = emptyList(),
     val textSize: TextSize = TextSize.LARGE,
     val homePhotoTouchLocked: Boolean = false,
+    val pillBoxes: List<PillBox> = emptyList(),
+    val preparationPhotos: List<PreparationPhoto> = emptyList(),
+    val preparations: List<PreparationRecord> = emptyList(),
 ) {
     val lowStock: List<Medicine> get() = medicines.filter {
         !it.archived && it.stock != null && it.threshold != null && it.stock <= it.threshold
@@ -381,17 +384,30 @@ internal data class CareState(
 
     fun saveSymptom(symptom: Symptom): CareState = copy(symptoms = symptoms.replaceOrAppend(symptom) { it.id })
 
+    fun savePreparation(record: PreparationRecord): CareState =
+        copy(preparations = preparations.replaceOrAppend(record) { it.id })
+
+    fun savePillBox(box: PillBox): CareState = copy(pillBoxes = pillBoxes.replaceOrAppend(box) { it.id })
+
+    fun removePillBox(boxId: String): CareState = copy(
+        pillBoxes = pillBoxes.filterNot { it.id == boxId },
+        preparationPhotos = preparationPhotos.map { if (it.boxId == boxId) it.copy(boxId = null) else it },
+    )
+
     fun audited(action: String, detail: String = "", now: LocalDateTime = LocalDateTime.now()): CareState =
         copy(managementChanges = managementChanges + ManagementChange(at = now, action = action, detail = detail))
 
     fun attachments(): List<Attachment> = medicines.flatMap { it.attachments } + visits.flatMap { it.attachments } +
-        pickups.flatMap { it.attachments } + symptoms.flatMap { it.attachments }
+        pickups.flatMap { it.attachments } + symptoms.flatMap { it.attachments } +
+        preparations.flatMap { it.attachments } + preparationPhotos.map { it.attachment }
 
     fun mapAttachments(transform: (Attachment) -> Attachment): CareState = copy(
         medicines = medicines.map { it.copy(attachments = it.attachments.map(transform)) },
         visits = visits.map { it.copy(attachments = it.attachments.map(transform)) },
         pickups = pickups.map { it.copy(attachments = it.attachments.map(transform)) },
         symptoms = symptoms.map { it.copy(attachments = it.attachments.map(transform)) },
+        preparations = preparations.map { it.copy(attachments = it.attachments.map(transform)) },
+        preparationPhotos = preparationPhotos.map { it.copy(attachment = transform(it.attachment)) },
     )
 
     fun saveEvent(event: CareEvent): CareState = copy(events = events.replaceOrAppend(event) { it.id })

@@ -27,12 +27,30 @@ class StockForecastTest {
         val morningDose = state.tasksOn(friday).first()
         val at = friday.atTime(morning)
         val taken = state.take(morningDose, morningDose.amount, at, at)
-        val monday = StockForecast.Ends(friday.plusDays(3), insufficient = false, startsOn = friday)
+        val monday = StockForecast.Ends(friday.plusDays(3), insufficient = true, startsOn = friday)
         assertEquals(monday, medicine.forecastStock(friday, emptyList()))
         assertEquals(monday, taken.medicine(medicine.id).forecastStock(friday, taken.doses.values.toList()))
-        assertEquals(4L, monday.days)
+        assertEquals(3L, monday.days)
         assertEquals(StockForecast.Ends(friday.plusDays(3), insufficient = true, startsOn = friday),
             medicine.copy(stock = BigDecimal("1.75")).forecastStock(friday, emptyList()))
+    }
+
+    @Test
+    fun thirtyFiveUnitsAtThreeDailyCoverElevenDaysAndPartialDaysAreExcluded() {
+        val daily = plan.copy(dose = BigDecimal("2"), days = DayOfWeek.entries.toSet(),
+            dosesByTime = mapOf(morning to BigDecimal.ONE))
+        val current = medicine.copy(plan = daily, stock = BigDecimal("35"))
+        val forecast = current.forecastStock(friday, emptyList()) as StockForecast.Ends
+        assertEquals(11L, forecast.days)
+        assertEquals(friday.plusDays(11), forecast.date)
+        assertTrue(forecast.insufficient)
+
+        val exact = current.copy(stock = BigDecimal("33")).forecastStock(friday, emptyList()) as StockForecast.Ends
+        assertEquals(11L, exact.days)
+        assertEquals(forecast.date, exact.date)
+        val partial = current.copy(stock = BigDecimal("2")).forecastStock(friday, emptyList()) as StockForecast.Ends
+        assertEquals(0L, partial.days)
+        assertEquals(friday, partial.date)
     }
 
     @Test
@@ -63,7 +81,7 @@ class StockForecastTest {
         val firstMonday = friday.plusDays(3)
         val forecast = current.forecastStock(friday, emptyList()) as StockForecast.Ends
         assertEquals(firstMonday, forecast.startsOn)
-        assertEquals(firstMonday.plusWeeks(19), forecast.date)
+        assertEquals(firstMonday.plusWeeks(19).plusDays(1), forecast.date)
         assertEquals(134L, forecast.days)
 
         val shortage = current.copy(stock = BigDecimal("0.5")).forecastStock(friday, emptyList()) as StockForecast.Ends
@@ -77,7 +95,7 @@ class StockForecastTest {
         val state = CareState(medicines = listOf(current))
         val (first, last) = state.tasksOn(friday)
         val snoozed = state.skip(first).snooze(last, friday.plusDays(1).atTime(evening))
-        assertEquals(StockForecast.Ends(friday.plusDays(1), insufficient = false, startsOn = friday.plusDays(1)),
+        assertEquals(StockForecast.Ends(friday.plusDays(2), insufficient = false, startsOn = friday.plusDays(1)),
             current.forecastStock(friday, snoozed.doses.values.toList()))
     }
 
@@ -95,7 +113,7 @@ class StockForecastTest {
     fun longForecastsSkipWholeWeeksWithoutShiftingTheLastDose() {
         val daily = plan.copy(times = listOf(evening), days = DayOfWeek.entries.toSet(), dose = BigDecimal("0.01"))
         val large = medicine.copy(plan = daily, stock = BigDecimal("100000000"))
-        assertEquals(StockForecast.Ends(friday.plusDays(9_999_999_999), insufficient = false, startsOn = friday),
+        assertEquals(StockForecast.Ends(friday.plusDays(10_000_000_000), insufficient = false, startsOn = friday),
             large.forecastStock(friday, emptyList()))
     }
 

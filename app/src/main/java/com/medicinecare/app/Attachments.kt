@@ -57,7 +57,7 @@ internal fun rememberMediaDraft(items: List<Attachment> = emptyList()): MediaDra
     rememberSaveable(saver = mediaSaver) { MediaDraft(items) }
 
 @Composable
-internal fun MediaFields(draft: MediaDraft, audioAllowed: Boolean = false) {
+internal fun MediaFields(draft: MediaDraft, audioAllowed: Boolean = false, canRemove: (Attachment) -> Boolean = { true }) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
@@ -164,8 +164,10 @@ internal fun MediaFields(draft: MediaDraft, audioAllowed: Boolean = false) {
                     Text(attachment.name)
                 }
                 TextButton(onClick = { renaming = attachment }, enabled = !draft.busy) { Text("改名") }
-                TextButton(onClick = { draft.items = draft.items.filterNot { it.id == attachment.id } }, enabled = !draft.busy) {
-                    Text("移除")
+                if (canRemove(attachment)) {
+                    TextButton(onClick = { draft.items = draft.items.filterNot { it.id == attachment.id } }, enabled = !draft.busy) {
+                        Text("移除")
+                    }
                 }
             }
         }

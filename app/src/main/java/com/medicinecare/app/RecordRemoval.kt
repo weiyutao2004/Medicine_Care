@@ -22,6 +22,7 @@ internal fun CareState.removeLogRecords(targets: Set<LogTarget>, at: LocalDateTi
     return withoutPickups.copy(
         visits = withoutPickups.visits.filterNot { it.id in visitIds },
         symptoms = withoutPickups.symptoms.filterNot { it.id in symptomIds },
+        preparations = withoutPickups.preparations.filterNot { it.id in selected[LogKind.PREPARATION].orEmpty() },
         stockChanges = withoutPickups.stockChanges.filterNot { it.id in stockIds },
         managementChanges = withoutPickups.managementChanges.filterNot { it.id in adminIds },
         events = withoutPickups.events.map { event ->

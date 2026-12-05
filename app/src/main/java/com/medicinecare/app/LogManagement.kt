@@ -22,7 +22,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 internal enum class LogKind(val title: String) {
-    DOSES("服药"), VISITS("就诊"), PICKUPS("配药"), SYMPTOMS("病情"), STOCK("库存"), ADMIN("管理")
+    DOSES("服药"), VISITS("就诊"), PICKUPS("配药"), SYMPTOMS("病情"), PREPARATION("分药"), STOCK("库存"), ADMIN("管理")
 }
 
 internal data class LogItem(
@@ -58,6 +58,12 @@ internal fun CareState.logItems(): List<LogItem> = buildList {
     symptoms.forEach {
         add(LogItem(it.at, LogKind.SYMPTOMS, "病情记录", it.notes.ifBlank { "${it.attachments.size} 个附件" },
             destination = Sheet.SymptomDetail(it.id), target = LogTarget(LogKind.SYMPTOMS, it.id)))
+    }
+    preparations.forEach { record ->
+        val detail = listOfNotNull(record.days?.let { "分了 $it 天的药" }, record.notes.takeIf(String::isNotBlank),
+            record.attachments.size.takeIf { it > 0 }?.let { "$it 张照片" }).joinToString(" · ")
+        add(LogItem(record.at, LogKind.PREPARATION, "分药记录", detail,
+            destination = Sheet.PreparationDetail(record.id), target = LogTarget(LogKind.PREPARATION, record.id)))
     }
     stockChanges.forEach {
         val medicine = byId.getValue(it.medicineId)
@@ -233,21 +239,22 @@ internal fun LogManagementDialog(state: CareState, model: CareViewModel, close: 
 
 private fun parseLogDate(text: String): LocalDate? = runCatching { LocalDate.parse(text.trim()) }.getOrNull()
 
+internal fun Writer.writeCsvRow(values: List<String>) {
+    append(values.joinToString(",") { value ->
+        // Quoted CSV values can still be interpreted as spreadsheet formulas.
+        val safe = if (value.trimStart().firstOrNull() in listOf('=', '+', '-', '@') ||
+            value.firstOrNull() in listOf('\t', '\r', '\n')) "'$value" else value
+        "\"${safe.replace("\"", "\"\"")}\""
+    }).append("\r\n")
+}
+
 internal fun writeLogCsv(writer: Writer, items: List<LogItem>, names: Map<String, String>, checkActive: () -> Unit = {}) {
-    fun row(vararg values: String) {
-        writer.append(values.joinToString(",") { value ->
-            // Quoted CSV values can still be interpreted as spreadsheet formulas.
-            val safe = if (value.trimStart().firstOrNull() in listOf('=', '+', '-', '@') ||
-                value.firstOrNull() in listOf('\t', '\r', '\n')) "'$value" else value
-            "\"${safe.replace("\"", "\"\"")}\""
-        }).append("\r\n")
-    }
-    row("时间", "类型", "药品", "名称", "内容")
+    writer.writeCsvRow(listOf("时间", "类型", "药品", "名称", "内容"))
     items.forEach { item ->
         checkActive()
         val date = item.at.toLocalDate().toString()
         val time = if (item.kind in setOf(LogKind.VISITS, LogKind.PICKUPS)) date else "$date ${item.at.toLocalTime()}"
-        row(time, item.kind.title, item.medicineIds.mapNotNull(names::get).joinToString("、"), item.title, item.detail)
+        writer.writeCsvRow(listOf(time, item.kind.title, item.medicineIds.mapNotNull(names::get).joinToString("、"), item.title, item.detail))
     }
 }
 

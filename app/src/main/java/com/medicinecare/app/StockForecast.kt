@@ -11,7 +11,7 @@ internal sealed interface StockForecast {
     data object EnoughForPlan : StockForecast
     data object BeyondCalendar : StockForecast
     data class Ends(val date: LocalDate, val insufficient: Boolean, val startsOn: LocalDate) : StockForecast {
-        val days get() = date.toEpochDay() - startsOn.toEpochDay() + if (insufficient) 0 else 1
+        val days get() = date.toEpochDay() - startsOn.toEpochDay()
     }
 }
 
@@ -40,16 +40,19 @@ internal fun Medicine.forecastStock(today: LocalDate, records: List<DoseRecord>)
     }.groupBy({ it.first }, { it.second })
     var firstDoseDate: LocalDate? = null
 
-    fun consume(date: LocalDate, amount: BigDecimal): StockForecast.Ends? {
+    fun consumeDay(date: LocalDate, amount: BigDecimal): StockForecast? {
+        if (amount.signum() == 0) return null
         val startsOn = firstDoseDate ?: date.also { firstDoseDate = it }
         if (remaining < amount) return StockForecast.Ends(date, insufficient = true, startsOn = startsOn)
         remaining -= amount
-        return if (remaining.signum() == 0) StockForecast.Ends(date, insufficient = false, startsOn = startsOn) else null
+        if (remaining.signum() != 0) return null
+        return if (date == LocalDate.MAX) StockForecast.BeyondCalendar
+        else StockForecast.Ends(date.plusDays(1), insufficient = false, startsOn = startsOn)
     }
 
     var firstDay = today.toEpochDay()
     val lastPlanDay = (schedule.end ?: LocalDate.MAX).toEpochDay()
-    fun consumeRegularDays(through: Long): StockForecast.Ends? {
+    fun consumeRegularDays(through: Long): StockForecast? {
         var day = maxOf(firstDay, schedule.start.toEpochDay())
         val end = minOf(through, lastPlanDay)
         if (day > end || weeklyTotal.signum() == 0) return null
@@ -68,7 +71,7 @@ internal fun Medicine.forecastStock(today: LocalDate, records: List<DoseRecord>)
         while (day <= end) {
             val date = LocalDate.ofEpochDay(day)
             if (schedule.occursOn(date)) {
-                for ((_, amount) in dailyDoses) consume(date, amount)?.let { return it }
+                consumeDay(date, dailyTotal)?.let { return it }
             }
             day++
         }
@@ -81,8 +84,8 @@ internal fun Medicine.forecastStock(today: LocalDate, records: List<DoseRecord>)
         consumeRegularDays(day - 1)?.let { return it }
         val planned = if (schedule.occursOn(date)) dailyDoses.filterNot { (time, _) -> time in recorded[date].orEmpty() }
             else emptyList()
-        val doses = (planned + postponed[date].orEmpty()).sortedBy { it.first }
-        for ((_, amount) in doses) consume(date, amount)?.let { return it }
+        val amount = (planned + postponed[date].orEmpty()).fold(BigDecimal.ZERO) { total, (_, dose) -> total + dose }
+        consumeDay(date, amount)?.let { return it }
         firstDay = day + 1
     }
     consumeRegularDays(lastPlanDay)?.let { return it }

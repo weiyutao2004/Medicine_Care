@@ -39,7 +39,7 @@ else
   classes="com.medicinecare.app.TapFeedbackTest,com.medicinecare.app.AdminModeTest,com.medicinecare.app.AlarmDismissalTest"
   classes="$classes,com.medicinecare.app.PhotoViewerTest,com.medicinecare.app.PhotoExportTest,com.medicinecare.app.MedicineManagementTest"
   classes="$classes,com.medicinecare.app.HomePhotoAndForecastTest,com.medicinecare.app.SharedArchiveTest,com.medicinecare.app.SharedArchiveUiTest"
-  classes="$classes,com.medicinecare.app.ArchiveRelayAndroidTest"
+  classes="$classes,com.medicinecare.app.ArchiveRelayAndroidTest,com.medicinecare.app.PreparationUiTest"
   ./gradlew --no-daemon connectedDebugAndroidTest \
     "-Pandroid.testInstrumentationRunnerArguments.class=$classes" \
     "-Pandroid.testInstrumentationRunnerArguments.relayUrl=$url" \

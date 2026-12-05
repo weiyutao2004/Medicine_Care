@@ -52,20 +52,22 @@ class HomePhotoAndForecastTest {
             compose.onNodeWithContentDescription("返回记录").performTouchInput { click() }
 
             tab("INVENTORY")
-            compose.onNodeWithText("约 2 天").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("可吃 2 天").performScrollTo().assertIsDisplayed()
             val tomorrow = now.toLocalDate().plusDays(1)
-            val date = (if (tomorrow.year == now.year) "" else "${tomorrow.year}年") + tomorrow.format(dateLabel)
-            compose.onNodeWithText("${date}用完").performScrollTo().assertIsDisplayed()
+            val cutoff = tomorrow.plusDays(1)
+            val date = (if (cutoff.year == now.year) "" else "${cutoff.year}年") + cutoff.format(dateLabel)
+            val starts = (if (tomorrow.year == now.year) "" else "${tomorrow.year}年") + tomorrow.format(dateLabel)
+            compose.onNodeWithText("${date}预计用完").performScrollTo().assertIsDisplayed()
             runBlocking {
                 store.update { current ->
                     val dose = current.tasksOn(now.toLocalDate()).single()
                     current.take(dose, dose.amount, now, now)
                 }
             }
-            compose.waitUntil(15_000) { compose.onAllNodesWithText("约 1 天").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("约 1 天").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("${date}用完").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("从 $date 起算").performScrollTo().assertIsDisplayed()
+            compose.waitUntil(15_000) { compose.onAllNodesWithText("可吃 1 天").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("可吃 1 天").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("${date}预计用完").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("从 $starts 起算").performScrollTo().assertIsDisplayed()
 
             tab("SETTINGS")
             tap("管理员入口")

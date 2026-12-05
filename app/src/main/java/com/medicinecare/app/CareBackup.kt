@@ -162,6 +162,10 @@ private fun CareState.checkBackup() {
     require(medicineIds.size == medicines.size && events.distinctBy { it.id }.size == events.size)
     require(visits.distinctBy { it.id }.size == visits.size && pickups.distinctBy { it.id }.size == pickups.size)
     require(symptoms.distinctBy { it.id }.size == symptoms.size && managementChanges.distinctBy { it.id }.size == managementChanges.size)
+    val boxIds = pillBoxes.mapTo(hashSetOf()) { it.id }
+    require(boxIds.size == pillBoxes.size && preparations.distinctBy { it.id }.size == preparations.size)
+    require(preparationPhotos.distinctBy { it.attachment.id }.size == preparationPhotos.size &&
+        preparationPhotos.all { it.boxId == null || it.boxId in boxIds })
     require(snoozeMinutes in 1..60)
     require(medicines.all { medicine ->
         val remaining = medicine.loose

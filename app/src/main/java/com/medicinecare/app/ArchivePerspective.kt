@@ -139,6 +139,7 @@ internal fun ArchivePerspective(model: CareViewModel, archive: OpenSharedArchive
                 Tab.TODAY -> TodayPage(state, asOf, show)
                 Tab.RECORD -> ArchiveCareRecords(state, show)
                 Tab.INVENTORY -> InventoryPage(state, asOf.toLocalDate(), isAdmin = false, show = show)
+                Tab.PREPARATION -> PreparationPage(state, asOf.toLocalDate(), show)
                 Tab.LOG -> CareLogPage(state, isAdmin = false, show = show)
                 Tab.SETTINGS -> {
                     PageHeader("设置")
@@ -202,6 +203,9 @@ internal fun ArchiveDetail(state: CareState, detail: Sheet?, close: () -> Unit, 
             }
             is Sheet.SymptomDetail -> state.symptoms.firstOrNull { it.id == detail.id }?.let {
                 SymptomRecordDetail(it, close, show)
+            }
+            is Sheet.PreparationDetail -> state.preparations.firstOrNull { it.id == detail.id }?.let {
+                PreparationRecordDetail(it, close, show)
             }
             is Sheet.EventForm -> detail.item?.let { EventRecordDetail(it, close) }
             else -> Unit

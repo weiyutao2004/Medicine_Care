@@ -33,6 +33,7 @@ internal fun RecordPage(isAdmin: Boolean, show: (Sheet) -> Unit) {
         "记就诊" to Sheet.VisitForm(),
         "记配药" to Sheet.PickupForm(),
         "记不舒服" to Sheet.SymptomForm(),
+        "记录分药" to Sheet.PreparationForm(),
     )
     actions.forEach { (label, destination) ->
         Button(onClick = { show(destination) }, Modifier.fillMaxWidth().heightIn(min = 60.dp)) {
@@ -125,8 +126,8 @@ private fun StockForecastCell(forecast: StockForecast, today: LocalDate) {
         is StockForecast.Ends -> {
             val days = forecast.days
             val date = forecast.date.stockDate(today)
-            Title(if (days == 0L) "不足 1 天" else "约 $days 天")
-            Body(if (forecast.insufficient) "${date}起不足一剂" else "${date}用完")
+            Title("可吃 $days 天")
+            Body(if (forecast.insufficient) "${date}起不足当天用量" else "${date}预计用完")
             if (days > 0 && forecast.startsOn > today) Body("从 ${forecast.startsOn.stockDate(today)} 起算")
         }
     }
