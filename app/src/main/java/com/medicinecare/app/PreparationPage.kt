@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -277,34 +278,14 @@ internal fun PillBoxEditor(previous: PillBox?, table: PreparationTable, close: (
             box.slots.mapIndexed { index, slot -> "${index / box.columns},${index % box.columns}" to slot }.toMap()
         }.orEmpty())
     }
-    var editing by remember { mutableStateOf<String?>(null) }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    val focus = LocalFocusManager.current
     val rows = rowText.trim().toIntOrNull()?.takeIf { it in 1..MAX_PILL_BOX_DIMENSION }
     val columns = columnText.trim().toIntOrNull()?.takeIf { it in 1..MAX_PILL_BOX_DIMENSION }
     val available = name.isNotBlank() && rows != null && columns != null
 
-    CareDialog(if (previous == null) "添加药盒" else "编辑药盒", close, confirmEnabled = available, confirm = {
-        if (rows != null && columns != null) save(PillBox(boxId, name.trim(), rows, columns,
-            List(rows * columns) { index -> slots["${index / columns},${index % columns}"] ?: PillBoxSlot() }))
-    }) {
-        Field("药盒名称", name, { name = it.take(60) })
-        Field("行数", rowText, { rowText = it.take(2) }, number = true)
-        Field("列数", columnText, { columnText = it.take(2) }, number = true)
-        if (rows == null || columns == null) Failure("行数和列数均可填写 1–$MAX_PILL_BOX_DIMENSION。")
-        else {
-            if (previous != null && (rows < previous.rows || columns < previous.columns)) {
-                Body("保存后，新尺寸以外的格子会被移除。")
-            }
-            PillBoxGrid(rows, columns) { row, column ->
-                val coordinate = "$row,$column"
-                val slot = slots[coordinate]
-                val label = slot?.label.orEmpty().ifBlank { "${row + 1} 行 ${column + 1} 列" }
-                TextButton(onClick = { editing = coordinate }) { Text(label) }
-                Body(slot?.time?.format(hourMinute) ?: "未分配")
-                slot?.time?.let(table::groupAt)?.forEach { Body(it) }
-            }
-        }
-    }
-    editing?.let { coordinate ->
+    val coordinate = editing
+    if (coordinate != null) {
         val before = slots[coordinate] ?: PillBoxSlot()
         var label by rememberSaveable(coordinate) { mutableStateOf(before.label) }
         var time by rememberSaveable(coordinate) { mutableStateOf(before.time?.toString()) }
@@ -321,6 +302,29 @@ internal fun PillBoxEditor(previous: PillBox?, table: PreparationTable, close: (
                     label = { Text(choice.format(hourMinute)) })
                 val combination = table.groupAt(choice)
                 if (combination.isEmpty()) Body("当日无待分药品") else combination.forEach { Body(it) }
+            }
+        }
+        return
+    }
+    CareDialog(if (previous == null) "添加药盒" else "编辑药盒", close, confirmEnabled = available, confirm = {
+        if (rows != null && columns != null) save(PillBox(boxId, name.trim(), rows, columns,
+            List(rows * columns) { index -> slots["${index / columns},${index % columns}"] ?: PillBoxSlot() }))
+    }) {
+        Field("药盒名称", name, { name = it.take(60) })
+        Field("行数", rowText, { rowText = it.take(2) }, number = true)
+        Field("列数", columnText, { columnText = it.take(2) }, number = true)
+        if (rows == null || columns == null) Failure("行数和列数均可填写 1–$MAX_PILL_BOX_DIMENSION。")
+        else {
+            if (previous != null && (rows < previous.rows || columns < previous.columns)) {
+                Body("保存后，新尺寸以外的格子会被移除。")
+            }
+            PillBoxGrid(rows, columns) { row, column ->
+                val coordinateKey = "$row,$column"
+                val slot = slots[coordinateKey]
+                val label = slot?.label.orEmpty().ifBlank { "${row + 1} 行 ${column + 1} 列" }
+                TextButton(onClick = { focus.clearFocus(); editing = coordinateKey }) { Text(label) }
+                Body(slot?.time?.format(hourMinute) ?: "未分配")
+                slot?.time?.let(table::groupAt)?.forEach { Body(it) }
             }
         }
     }

@@ -87,9 +87,11 @@ class PreparationUiTest {
             tap("添加药盒")
             compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[0].performTextInput("测试药盒")
             tap("1 行 1 列")
+            waitFor(hasText("编辑格子") and hasAnyAncestor(isDialog()))
             compose.onNode(hasText("08:00") and hasAnyAncestor(isDialog()) and hasClickAction())
-                .performScrollTo().performClick()
+                .performClick()
             tap("应用格子", scroll = false)
+            waitFor(hasText("添加药盒") and hasAnyAncestor(isDialog()))
             tap("保存", scroll = false)
             compose.waitUntil(15_000) { model.sheet == null && store.state.value?.pillBoxes?.size == 1 }
             assertEquals(at, store.state.value?.pillBoxes?.single()?.slots?.first()?.time)
