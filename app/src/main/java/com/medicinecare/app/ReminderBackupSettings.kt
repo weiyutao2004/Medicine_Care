@@ -117,9 +117,23 @@ internal fun AutomaticBackupSettings(model: CareViewModel, notify: (String) -> U
     val status by observeBackupSettings(context, AutoBackup::status)
     var keepDays by rememberSaveable(config.keepDays) { mutableStateOf(config.keepDays.toString()) }
     var error by rememberSaveable { mutableStateOf(false) }
-    var archives by remember { mutableStateOf<List<AutoBackupArchive>?>(null) }
+    var archiveTree by remember { mutableStateOf<Uri?>(null) }
+    var archives by remember { mutableStateOf(emptyList<AutoBackupArchive>()) }
+    var deleting by remember { mutableStateOf<AutoBackupArchive?>(null) }
+    var pickedForDeletion by remember { mutableStateOf<PickedBackup?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) model.runAdminOperation { AutoBackup.selectFolder(context, uri) }
+    }
+    val browsePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) model.runAdminOperation {
+            archives = AutoBackup.archivesIn(context, uri)
+            archiveTree = uri
+        }
+    }
+    val deletePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) result.data?.data?.let { uri ->
+            model.runAdminOperation { pickedForDeletion = AutoBackup.inspectPickedBackup(context, uri) }
+        }
     }
 
     Panel {
@@ -162,20 +176,60 @@ internal fun AutomaticBackupSettings(model: CareViewModel, notify: (String) -> U
                 TextButton(enabled = config.enabled, onClick = {
                     model.runAdminOperation { AutoBackup.runNow(context); notify("已请求立即备份") }
                 }) { Text("立即备份") }
-                TextButton(onClick = { model.runAdminOperation { archives = AutoBackup.archives(context) } }) { Text("查看自动备份") }
+                TextButton(onClick = {
+                    val tree = config.folder?.toUri() ?: return@TextButton
+                    model.runAdminOperation {
+                        archives = AutoBackup.archivesIn(context, tree)
+                        archiveTree = tree
+                    }
+                }) { Text("查看自动备份") }
+            }
+        }
+        TextButton(onClick = { browsePicker.launch(config.folder?.toUri()) }) { Text("查看其他备份目录") }
+        TextButton(onClick = {
+            deletePicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            })
+        }) { Text("选取备份包删除") }
+    }
+    archiveTree?.let { tree ->
+        CareDialog("自动备份文件", { archiveTree = null }) {
+            if (archives.isEmpty()) Body("此文件夹还没有自动备份")
+            archives.forEach { item ->
+                Panel {
+                    Title(item.displayName.substringAfter("MedicineCare-auto-").substringAfter("-"))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = {
+                            archiveTree = null
+                            restore(item.uri)
+                        }) { Text("恢复此备份") }
+                        TextButton(onClick = { deleting = item }) { Text("删除此备份") }
+                    }
+                }
+            }
+            if (archives.isNotEmpty()) TextButton(onClick = {
+                model.runAdminOperation { archives = AutoBackup.archivesIn(context, tree) }
+            }) { Text("刷新列表") }
+        }
+        deleting?.let { item ->
+            val name = item.displayName.substringAfter("MedicineCare-auto-").substringAfter("-")
+            PermanentChangeDialog(model, "删除备份包", "将从文件夹永久删除备份 $name。",
+                close = { deleting = null }, completed = {
+                    deleting = null
+                    notify("备份包已删除")
+                }) { authorize ->
+                archives = AutoBackup.deleteArchive(context, tree, item.uri, authorize)
             }
         }
     }
-    archives?.let { items ->
-        CareDialog("自动备份文件", { archives = null }) {
-            if (items.isEmpty()) Body("此文件夹还没有自动备份")
-            items.forEach { item ->
-                TextButton(onClick = {
-                    archives = null
-                    restore(item.uri)
-                }) { Text(item.displayName.substringAfter("MedicineCare-auto-").substringAfter("-")) }
-            }
-        }
+    pickedForDeletion?.let { file ->
+        PermanentChangeDialog(model, "删除备份包", "将永久删除「${file.displayName}」。",
+            close = { pickedForDeletion = null }, completed = {
+                pickedForDeletion = null
+                notify("备份包已删除")
+            }) { authorize -> AutoBackup.deletePickedBackup(context, file, authorize) }
     }
 }
 

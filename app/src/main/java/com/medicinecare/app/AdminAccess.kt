@@ -15,12 +15,19 @@ internal class AdminAccess(context: Context) {
 
     @Synchronized
     fun enter(secret: String, repeat: String?, ownerVerified: Boolean) {
-        validate(secret)
         if (!configured) {
+            validate(secret)
             require(ownerVerified) { "请先用手机锁屏凭据验证。" }
             save(secret, repeat)
             return
         }
+        verify(secret)
+    }
+
+    @Synchronized
+    fun verify(secret: String) {
+        require(configured) { "请先设置管理员口令。" }
+        validate(secret)
         val now = System.currentTimeMillis()
         require(prefs.getLong("retry-after", 0L) <= now) { "尝试次数过多，请等 30 秒后再试。" }
         val salt = Base64.decode(prefs.getString("salt", null), Base64.NO_WRAP)

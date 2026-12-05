@@ -29,12 +29,14 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 internal data class AutoBackupArchive(val uri: Uri, val displayName: String, val sizeBytes: Long?)
+internal data class PickedBackup(val uri: Uri, val displayName: String, val size: Long?, val modified: Long?)
 
 internal data class AutoBackupStatus(val lastBackup: String?, val fileCount: Int, val message: String?)
 
 internal object AutoBackup {
     private const val PERIODIC = "medicine-care-auto-backup"
     private const val IMMEDIATE = "medicine-care-auto-backup-now"
+    val archiveLock = Mutex()
 
     fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences("automatic-backup", Context.MODE_PRIVATE)
@@ -114,9 +116,74 @@ internal object AutoBackup {
 
     suspend fun archives(context: Context): List<AutoBackupArchive> = withContext(Dispatchers.IO) {
         val path = config(context).folder ?: return@withContext emptyList()
-        val tree = path.toUri()
+        ownedArchives(context, path.toUri())
+    }
+
+    suspend fun archivesIn(context: Context, tree: Uri): List<AutoBackupArchive> = withContext(Dispatchers.IO) {
+        require(DocumentsContract.isTreeUri(tree)) { "请选择备份所在的文件夹。" }
+        archiveLock.withLock { ownedArchives(context, tree) }
+    }
+
+    suspend fun deleteArchive(
+        context: Context,
+        tree: Uri,
+        target: Uri,
+        authorize: () -> Unit,
+    ): List<AutoBackupArchive> = withContext(Dispatchers.IO) {
+        require(DocumentsContract.isTreeUri(tree))
+        archiveLock.withLock {
+            authorize()
+            val entries = ownedArchives(context, tree)
+            require(entries.any { it.uri == target }) { "找不到选中的自动备份，请刷新列表。" }
+            require(DocumentsContract.deleteDocument(context.contentResolver, target)) { "文件夹提供方拒绝删除此备份。" }
+            val remaining = entries.filterNot { it.uri == target }
+            val path = tree.toString()
+            if (config(context).folder == path) record(context, path, null, remaining.size, null)
+            remaining
+        }
+    }
+
+    suspend fun inspectPickedBackup(context: Context, uri: Uri): PickedBackup = withContext(Dispatchers.IO) {
+        inspectDocument(context, uri)
+    }
+
+    suspend fun deletePickedBackup(context: Context, file: PickedBackup, authorize: () -> Unit) = withContext(Dispatchers.IO) {
+        archiveLock.withLock {
+            authorize()
+            require(inspectDocument(context, file.uri) == file) { "所选文件已变动，请重新选择。" }
+            authorize()
+            require(DocumentsContract.deleteDocument(context.contentResolver, file.uri)) { "文件提供方拒绝删除此备份。" }
+            val folder = config(context).folder
+            if (folder != null) runCatching {
+                record(context, folder, null, ownedArchives(context, folder.toUri()).size, null)
+            }
+            Unit
+        }
+    }
+
+    private fun inspectDocument(context: Context, uri: Uri): PickedBackup {
+        require(DocumentsContract.isDocumentUri(context, uri)) { "请从系统文件管理器选择单个备份包。" }
+        val resolver = context.contentResolver
+        val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_FLAGS, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
+        val file = resolver.query(uri, columns, null, null, null)?.use {
+            require(it.moveToFirst() && it.getInt(1) and Document.FLAG_SUPPORTS_DELETE != 0) { "此文件提供方不允许应用删除该文件。" }
+            val name = it.getString(0)
+            require(!name.isNullOrBlank()) { "找不到选中的备份包。" }
+            fun value(column: String): Long? {
+                val index = it.getColumnIndex(column)
+                return if (index < 0 || it.isNull(index)) null else it.getLong(index)
+            }
+            PickedBackup(uri, name, value(Document.COLUMN_SIZE), value(Document.COLUMN_LAST_MODIFIED))
+        }
+        requireNotNull(file) { "找不到选中的备份包。" }
+        val matches = runCatching { resolver.openInputStream(uri)?.use(CareBackup::canIdentifyBackup) == true }.getOrDefault(false)
+        require(matches) { "无法识别为用药管家的备份包，请重新选择。" }
+        return file
+    }
+
+    private fun ownedArchives(context: Context, tree: Uri): List<AutoBackupArchive> {
         val policy = AutoBackupPolicy(owner(context))
-        BackupDocuments(context.contentResolver, tree).files()
+        return BackupDocuments(context.contentResolver, tree).files()
             .filter { policy.isArchive(it.displayName) }
             .sortedByDescending { it.displayName }
     }
@@ -152,7 +219,7 @@ internal object AutoBackup {
 
 class AutoBackupWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        backupLock.withLock {
+        AutoBackup.archiveLock.withLock {
             val context = applicationContext
             val settings = AutoBackup.config(context)
             val folder = settings.folder?.takeIf { settings.enabled } ?: return@withLock Result.success()
@@ -206,9 +273,6 @@ class AutoBackupWorker(context: Context, parameters: WorkerParameters) : Corouti
     private fun stillUses(context: Context, folder: String): Boolean =
         AutoBackup.config(context).let { it.enabled && it.folder == folder }
 
-    companion object {
-        private val backupLock = Mutex()
-    }
 }
 
 private class BackupDocuments(private val resolver: ContentResolver, private val tree: Uri) {

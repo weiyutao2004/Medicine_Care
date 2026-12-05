@@ -61,6 +61,20 @@ internal fun MedicinesPage(state: CareState, show: (Sheet) -> Unit) {
             }
         }
     }
+    val deletions = state.medicines.filter { it.deleted }
+    if (deletions.isNotEmpty()) {
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        OutlinedButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起已删除资料" else "已删除的药品资料") }
+        if (expanded) {
+            deletions.forEach { medicine ->
+                Panel {
+                    Title(medicine.name)
+                    if (state.hasMedicineHistory(medicine.id)) Body("仍有关联日志，清理相应记录后可移除资料。")
+                    else TextButton(onClick = { show(Sheet.PurgeMedicine(medicine.id)) }) { Text("永久清理资料") }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -152,7 +166,9 @@ internal fun MedicineDetail(
                             TextButton(onClick = { show(Sheet.DoseForm(medicineId, record.task)) }) {
                                 Text(if (record.status == DoseStatus.TAKEN) "修改记录" else "补记服药")
                             }
-                            TextButton(onClick = { model?.saveAdmin("撤销服药记录", { it.undo(record.task.id, LocalDateTime.now()) }) }) { Text("撤销") }
+                            if (model != null) {
+                                PermanentRecordButton(model, LogTarget(LogKind.DOSES, record.task.id), "撤销", "撤销服药记录")
+                            }
                         }
                     }
                 }
@@ -355,18 +371,11 @@ internal fun SettingsPage(
     }
     AutomaticBackupSettings(model, notify) { restoreUri = it.toString() }
     restoreUri?.let { source ->
-        AlertDialog(
-            onDismissRequest = { restoreUri = null },
-            title = { Text("恢复备份？") },
-            text = { Text("恢复会用备份中的记录和附件替换本机数据。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    restoreUri = null
-                    model.restoreBackup(source.toUri()) { notify("备份已恢复") }
-                }) { Text("恢复") }
-            },
-            dismissButton = { TextButton(onClick = { restoreUri = null }) { Text("取消") } },
-        )
+        PermanentChangeDialog(model, "恢复备份", "恢复会用备份中的记录和附件替换本机数据。",
+            close = { restoreUri = null }, confirmLabel = "确认恢复", completed = {
+                restoreUri = null
+                notify("备份已恢复")
+            }) { authorize -> model.restoreBackup(source.toUri(), authorize) }
     }
     if (loadSample) {
         AlertDialog(

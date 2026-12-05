@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -79,7 +80,7 @@ class MedicineManagementTest {
             tap("取消", scroll = false)
             assertFalse(store.state.value!!.medicine(medication.id).deleted)
             tap("删除药品")
-            tap("确认删除", scroll = false)
+            submitPermanentPassword("135790")
             compose.waitUntil(10_000) { store.state.value?.medicine(medication.id)?.deleted == true }
             compose.onNodeWithText(medication.name).assertDoesNotExist()
 
@@ -242,6 +243,52 @@ class MedicineManagementTest {
             runBlocking { store.update { original } }
             prefs.edit().clear().apply()
         }
+    }
+
+    @Test
+    fun logDeletionRequiresPasswordAgainForSingleAndBulkActions() {
+        val context = compose.activity
+        assumeFalse(context.getSystemService(KeyguardManager::class.java).isDeviceSecure)
+        assumeFalse(AdminAccess(context).configured)
+        val prefs = context.getSharedPreferences("administrator", Context.MODE_PRIVATE)
+        val store = CareStore.get(context)
+        val original = runBlocking { store.load() }
+        check(original.attachments().isEmpty()) { "Run this test on an installation without personal attachments." }
+        val now = LocalDateTime.now()
+        val symptoms = listOf("第一条病情", "第二条病情", "第三条病情").map { Symptom(at = now, notes = it) }
+        val visit = Visit(date = now.toLocalDate(), hospital = "测试门诊", department = "", notes = "", advice = "")
+        try {
+            runBlocking { store.update { CareState(symptoms = symptoms, visits = listOf(visit), remindersEnabled = false) } }
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("page-TODAY").fetchSemanticsNodes().isNotEmpty() }
+            enterAdmin()
+            tap("日志与存储")
+            compose.onNodeWithText("病情").performScrollTo().performClick()
+            compose.onAllNodes(hasText("删除此条") and hasClickAction())[0].performScrollTo().performClick()
+            submitPermanentPassword("246810")
+            compose.waitUntil(30_000) {
+                compose.onAllNodesWithText("管理员口令不正确。").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(3, store.state.value!!.symptoms.size)
+            submitPermanentPassword("135790")
+            compose.waitUntil(30_000) {
+                store.state.value?.symptoms?.size == 2 &&
+                    compose.onAllNodesWithTag("permanent-action-password").fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithText("批量选择").performScrollTo().performClick()
+            compose.onNodeWithText("全选当前筛选").performScrollTo().performClick()
+            compose.onNodeWithText("删除选中（2）").performScrollTo().performClick()
+            submitPermanentPassword("135790")
+            compose.waitUntil(30_000) { store.state.value?.symptoms?.isEmpty() == true }
+            assertEquals(listOf(visit), store.state.value!!.visits)
+        } finally {
+            runBlocking { store.update { original } }
+            prefs.edit().clear().apply()
+        }
+    }
+
+    private fun submitPermanentPassword(password: String) {
+        compose.onNodeWithTag("permanent-action-password").performScrollTo().performTextReplacement(password)
+        compose.onNodeWithText("确认删除").performClick()
     }
 
     private fun enterAdmin() {

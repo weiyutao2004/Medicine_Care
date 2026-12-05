@@ -99,6 +99,7 @@ internal data class StockChange(
     val time: LocalDateTime,
     val balance: BigDecimal,
     val packages: StockCount? = null,
+    val id: String = id(),
 )
 
 @Serializable
@@ -185,6 +186,7 @@ internal data class CareEvent(
     val at: LocalDateTime,
     val leadDays: Int = 0,
     val status: EventStatus = EventStatus.PLANNED,
+    val resultId: String? = null,
 ) {
     val reminderAt: LocalDateTime get() = at.minusDays(leadDays.toLong())
     val finished: Boolean get() = status != EventStatus.PLANNED
@@ -270,11 +272,20 @@ internal data class CareState(
 
     fun deleteMedicine(medicineId: String): CareState {
         val medicine = medicines.firstOrNull { it.id == medicineId && !it.deleted } ?: return this
-        val hasHistory = doses.values.any { it.task.medicineId == medicineId } ||
+        return if (hasMedicineHistory(medicineId)) saveMedicine(medicine.copy(archived = true, deleted = true))
+        else copy(medicines = medicines.filterNot { it.id == medicineId })
+    }
+
+    fun hasMedicineHistory(medicineId: String): Boolean =
+        doses.values.any { it.task.medicineId == medicineId } ||
             stockChanges.any { it.medicineId == medicineId } ||
             pickups.any { pickup -> pickup.lines.any { it.medicineId == medicineId } }
-        return if (hasHistory) saveMedicine(medicine.copy(archived = true, deleted = true))
-        else copy(medicines = medicines.filterNot { it.id == medicineId })
+
+    fun purgeDeletedMedicine(medicineId: String): CareState {
+        require(medicines.any { it.id == medicineId && it.deleted } && !hasMedicineHistory(medicineId)) {
+            "仍有记录关联这项药品资料，请先清理相关记录。"
+        }
+        return copy(medicines = medicines.filterNot { it.id == medicineId })
     }
 
     fun take(

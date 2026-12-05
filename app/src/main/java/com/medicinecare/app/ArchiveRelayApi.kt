@@ -35,6 +35,7 @@ internal class RelayResponseError(val status: Int, code: String?) : IllegalArgum
         "invalid_publish_code" -> "发布授权码无效，请检查后重试。"
         "invalid_invite" -> "邀请已过期、已经使用或已撤销，请向分享人索取新码。"
         "unauthorized" -> "服务器凭证无效或已撤销。请核对服务器配置，接收设备可重新扫码。"
+        "not_found" -> "服务器没有这个共享接口，请检查地址或更新服务端版本。"
         "version_unavailable" -> "服务器上的档案已更新，请再刷新一次。"
         "epoch_changed" -> "共享密钥已更换，请使用新版邀请重新配对。"
         "old_revision" -> "服务器已有更新版本，请重新上传。"
@@ -83,6 +84,14 @@ internal class ArchiveRelayApi(address: String) {
     fun revoke(share: String, token: String, device: String) {
         require(relayId.matches(device))
         request("DELETE", path(share, "devices/$device"), token) { connection ->
+            checked(connection)
+            connection.inputStream.close()
+        }
+    }
+
+    fun stopPublishing(share: String, token: String) {
+        require(relayId.matches(share))
+        request("DELETE", "/v1/shares/$share", token) { connection ->
             checked(connection)
             connection.inputStream.close()
         }

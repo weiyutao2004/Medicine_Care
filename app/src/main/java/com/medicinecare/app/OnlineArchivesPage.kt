@@ -42,6 +42,9 @@ internal fun OnlineArchivesDialog(
     var address by rememberSaveable { mutableStateOf("") }
     var displayName by rememberSaveable { mutableStateOf("") }
     var publishCode by remember { mutableStateOf("") }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var disconnecting by remember { mutableStateOf(false) }
+    var ending by remember { mutableStateOf<SharedPublisherView?>(null) }
     var deviceName by rememberSaveable {
         mutableStateOf(Build.MODEL.orEmpty().filterNot(Char::isISOControl).take(40).ifBlank { "我的手机" })
     }
@@ -120,11 +123,14 @@ internal fun OnlineArchivesDialog(
             val publisher = state?.publisher
             when {
                 state == null -> if (error == null) Body("正在读取发布设置。")
-                publisher == null -> {
-                    Body("服务器只接收加密备份。启用共享后，获授权的家人可查看完整记录和附件。")
+                publisher == null || editing -> {
+                    val newConnection = publisher == null || publisher.address != address.trim().trimEnd('/')
+                    if (publisher == null) Body("启用共享后，获授权的家人可查看完整记录和附件。")
+                    else if (newConnection) Body("更换服务器会建立新的共享，家人需要重新扫码。旧发布会保存在下方，可稍后结束。")
+                    else Body("修改档案名称后，接收手机会在下次刷新新版备份时看到新名称。")
                     Field("服务器地址", address, { if (it.length <= 256) address = it }, supporting = "例如 https://care.example.com")
                     Field("档案名称", displayName, { if (it.length <= 60) displayName = it })
-                    OutlinedTextField(
+                    if (newConnection) OutlinedTextField(
                         value = publishCode,
                         onValueChange = { if (it.length <= 64) publishCode = it },
                         label = { Text("发布授权码") },
@@ -148,13 +154,19 @@ internal fun OnlineArchivesDialog(
                             val code = publishCode
                             publishCode = ""
                             publishAction("配置失败，请检查服务器和发布授权码。") {
-                                service.configure(target, code, name)
+                                service.configure(target, code, name, edit = publisher != null)
+                                editing = false
+                                devices = null
                                 reload()
-                                message = "发布已配置。可以先上传一份备份，再邀请家人。"
+                                message = if (newConnection) "发布已配置。可以先上传一份备份，再邀请家人。" else "档案名称已保存。"
                             }
-                        }, enabled = !busy && address.isNotBlank() && displayName.isNotBlank() && publishCode.isNotBlank()) {
+                        }, enabled = !busy && address.isNotBlank() && displayName.isNotBlank() &&
+                            (!newConnection || publishCode.isNotBlank())) {
                             Text("保存发布设置")
                         }
+                        if (publisher != null) TextButton(onClick = {
+                            publishCode = ""; editing = false
+                        }, enabled = !busy) { Text("取消修改") }
                     }
                 }
                 else -> {
@@ -163,16 +175,19 @@ internal fun OnlineArchivesDialog(
                     val uploaded = publisher.lastUploadAt
                     Body(if (uploaded == null) "尚未上传备份" else "上次上传 ${displaySyncTime(uploaded)}")
                     publisher.lastIssue?.let { Body(it) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            address = publisher.address
+                            displayName = publisher.displayName
+                            publishCode = ""
+                            editing = true
+                        }, enabled = !busy) { Text("修改发布设置") }
+                        TextButton(onClick = { disconnecting = true }, enabled = !busy) { Text("断开本机") }
+                        TextButton(onClick = { ending = publisher }, enabled = !busy) { Text("结束发布") }
+                    }
                     if (publisher.rotationPending) {
                         Body("密钥更换等待完成，请重试。")
-                        Button(onClick = {
-                            publishAction("暂时无法完成密钥更换，请重试。") {
-                                service.rotate()
-                                devices = null
-                                reload()
-                                message = "共享密钥已更换，可重新上传和邀请家人。"
-                            }
-                        }, enabled = !busy) { Text("继续更换密钥") }
+                        Button(onClick = { rotating = true }, enabled = !busy) { Text("继续更换密钥") }
                     } else {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
@@ -219,6 +234,26 @@ internal fun OnlineArchivesDialog(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            val disconnected = state?.disconnected.orEmpty()
+            if (disconnected.isNotEmpty()) Section("已断开的发布")
+            disconnected.forEach { entry ->
+                key(entry.address, entry.shareId) {
+                    Panel {
+                        Title(entry.displayName)
+                        Body(entry.address)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (publisher == null) TextButton(onClick = {
+                                publishAction("暂时无法重新连接此发布。") {
+                                    service.reconnect(entry.address, entry.shareId)
+                                    reload()
+                                    message = "已重新连接。"
+                                }
+                            }, enabled = !busy) { Text("重新连接") }
+                            TextButton(onClick = { ending = entry }, enabled = !busy) { Text("结束旧发布") }
                         }
                     }
                 }
@@ -308,27 +343,56 @@ internal fun OnlineArchivesDialog(
         }) { Body("撤销「${target.label}」的服务器下载权限。对方已经下载的副本仍可在本机打开。") }
     }
     forgetting?.let { target ->
+        var removeCopy by remember(target.sourceId) { mutableStateOf(false) }
         CareDialog("移除共享连接", { forgetting = null }, confirmLabel = "确认移除", confirm = {
             forgetting = null
             operate("暂时无法移除连接。") {
-                service.forget(target.sourceId)
+                service.forget(target.sourceId, removeLocalCopy = removeCopy)
                 reload()
             }
-        }) { Body("移除「${target.displayName}」在这台手机上的联网连接。已下载的副本可在异地档案查看。") }
+        }) {
+            Body("移除「${target.displayName}」在这台手机上的联网连接。")
+            if (cached[target.sourceId] != null) FilterChip(selected = removeCopy, onClick = { removeCopy = !removeCopy },
+                label = { Text("同时移除本机副本") })
+        }
+    }
+    if (disconnecting) {
+        CareDialog("断开本机发布", { disconnecting = false }, confirmLabel = "确认断开", confirm = {
+            disconnecting = false
+            publishAction("暂时无法断开发布。") {
+                service.disconnect()
+                devices = null
+                reload()
+                message = "本机已停止发布。可在已断开的发布中重新连接或结束发布。"
+            }
+        }) { Body("此手机会停止上传。服务器上的备份和已授权的接收设备仍可继续使用。") }
+    }
+    ending?.let { target ->
+        PermanentChangeDialog(model, "结束发布",
+            "将删除「${target.displayName}」在服务器上的备份，撤销所有接收设备和未使用的邀请。对方已下载的本机副本仍可查看。",
+            close = { ending = null }, confirmLabel = "确认结束发布", completed = {
+                ending = null
+                devices = null
+                message = "已结束发布并删除服务器备份。"
+            }) { authorize ->
+            service.endPublishing(target.address, target.shareId, authorize)
+            reload()
+        }
     }
     if (rotating) {
-        CareDialog("更换共享密钥", { rotating = false }, confirmLabel = "更换密钥", confirm = {
-            rotating = false
-            publishAction("更换中断，请再次尝试完成。") {
-                try {
-                    service.rotate()
-                    devices = null
-                    message = "共享密钥已更换，可重新上传和邀请家人。"
-                } finally {
-                    reload()
-                }
+        PermanentChangeDialog(model, "更换共享密钥",
+            "更换会删除服务器上的旧备份。请重新上传，并让仍获授权的接收手机重新扫码。",
+            close = { rotating = false }, confirmLabel = "更换密钥", completed = {
+                rotating = false
+                devices = null
+                message = "共享密钥已更换，可重新上传和邀请家人。"
+            }) { authorize ->
+            try {
+                service.rotate(authorize)
+            } finally {
+                reload()
             }
-        }) { Body("更换后，所有接收手机需要重新扫码。请用新密钥上传一份备份，家人才可继续刷新。") }
+        }
     }
 }
 

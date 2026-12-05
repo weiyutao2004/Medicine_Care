@@ -583,6 +583,7 @@ internal fun EventEditor(
     suggestedTitle: String,
     close: () -> Unit,
     show: (Sheet) -> Unit,
+    model: CareViewModel,
     save: (CareEvent) -> Unit,
 ) {
     val eventId = rememberSaveable { previous?.id ?: id() }
@@ -605,6 +606,12 @@ internal fun EventEditor(
         if (previous?.finished == true) {
             Title(previous.title)
             Body("${previous.at.readable()} · ${previous.status.label}")
+            PermanentChangeButton(model, "删除此安排", "删除就医安排",
+                "将永久删除「${previous.title}」的安排。已登记的就诊或配药记录仍可查看。",
+                completed = close) { state ->
+                require(state.events.any { it.id == previous.id && it.finished }) { "此安排已变动，请重新打开后操作。" }
+                state.copy(events = state.events.filterNot { it.id == previous.id })
+            }
         } else {
             Field("事项名称", title, { title = it })
             DateField("安排日期", date) { date = it }

@@ -305,9 +305,7 @@ internal fun VisitRecordDetail(visit: Visit, close: () -> Unit, show: (Sheet) ->
             TextButton(onClick = { show(Sheet.EventForm(EventKind.VISIT, suggestedTitle = "${visit.hospital}复诊")) }) {
                 Text("安排复诊")
             }
-            DeleteRecordButton {
-                model.saveAdmin("删除就诊记录", { it.copy(visits = it.visits.filterNot { item -> item.id == visit.id }) }, close)
-            }
+            PermanentRecordButton(model, LogTarget(LogKind.VISITS, visit.id), "删除记录", "删除就诊记录", close)
         }
     }
 }
@@ -327,9 +325,7 @@ internal fun PickupRecordDetail(pickup: Pickup, state: CareState, close: () -> U
         AttachmentGallery(pickup.attachments)
         if (model?.isAdmin == true) {
             TextButton(onClick = { show(Sheet.PickupForm(item = pickup)) }) { Text("更正配药") }
-            DeleteRecordButton("撤销配药并扣回本次入库数量？") {
-                model.saveAdmin("撤销配药记录", { it.deletePickup(pickup.id, LocalDateTime.now()) }, close)
-            }
+            PermanentRecordButton(model, LogTarget(LogKind.PICKUPS, pickup.id), "删除记录", "撤销配药记录", close)
         }
     }
 }
@@ -342,9 +338,7 @@ internal fun SymptomRecordDetail(symptom: Symptom, close: () -> Unit, show: (She
         AttachmentGallery(symptom.attachments)
         if (model?.isAdmin == true) {
             TextButton(onClick = { show(Sheet.SymptomForm(symptom)) }) { Text("更正记录") }
-            DeleteRecordButton {
-                model.saveAdmin("删除病情记录", { it.copy(symptoms = it.symptoms.filterNot { item -> item.id == symptom.id }) }, close)
-            }
+            PermanentRecordButton(model, LogTarget(LogKind.SYMPTOMS, symptom.id), "删除记录", "删除病情记录", close)
         }
     }
 }
@@ -357,19 +351,5 @@ internal fun EventRecordDetail(event: CareEvent, close: () -> Unit, show: ((Shee
         if (!event.finished && show != null) Button(onClick = {
             show(if (event.kind == EventKind.VISIT) Sheet.VisitForm(event = event) else Sheet.PickupForm(event = event))
         }) { Text(if (event.kind == EventKind.VISIT) "记就诊" else "记配药") }
-    }
-}
-
-@Composable
-private fun DeleteRecordButton(prompt: String = "删除这条记录及其附件？", remove: () -> Unit) {
-    var confirm by remember { mutableStateOf(false) }
-    TextButton(onClick = { confirm = true }) { Text("删除记录") }
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text(prompt) },
-            confirmButton = { TextButton(onClick = { confirm = false; remove() }) { Text("确认删除") } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
-        )
     }
 }

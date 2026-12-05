@@ -33,6 +33,7 @@ internal data class LogItem(
     val medicineIds: Set<String> = emptySet(),
     val destination: Sheet? = null,
     val dose: DoseRecord? = null,
+    val target: LogTarget? = null,
 )
 
 internal fun CareState.logItems(): List<LogItem> = buildList {
@@ -41,28 +42,32 @@ internal fun CareState.logItems(): List<LogItem> = buildList {
         val medicine = byId.getValue(record.task.medicineId)
         val amount = record.amount?.let { " · ${it.doseLabel()} ${medicine.unit}" }.orEmpty()
         add(LogItem(record.actual ?: record.task.scheduled, LogKind.DOSES, medicine.name,
-            "${record.status.label}$amount", setOf(medicine.id), Sheet.MedicineDetail(medicine.id), record))
+            "${record.status.label}$amount", setOf(medicine.id), Sheet.MedicineDetail(medicine.id), record, LogTarget(LogKind.DOSES, record.task.id)))
     }
     visits.forEach {
         add(LogItem(it.date.atStartOfDay(), LogKind.VISITS, it.hospital,
-            listOf(it.department, it.notes).filter(String::isNotBlank).joinToString(" · "), destination = Sheet.VisitDetail(it.id)))
+            listOf(it.department, it.notes).filter(String::isNotBlank).joinToString(" · "), destination = Sheet.VisitDetail(it.id),
+            target = LogTarget(LogKind.VISITS, it.id)))
     }
     pickups.forEach {
         val time = it.createdAt?.takeIf { created -> created.toLocalDate() == it.date } ?: it.date.atStartOfDay()
         add(LogItem(time, LogKind.PICKUPS, it.location, "${it.lines.size} 种药品",
-            it.lines.mapTo(hashSetOf()) { line -> line.medicineId }, Sheet.PickupDetail(it.id)))
+            it.lines.mapTo(hashSetOf()) { line -> line.medicineId }, Sheet.PickupDetail(it.id),
+            target = LogTarget(LogKind.PICKUPS, it.id)))
     }
     symptoms.forEach {
         add(LogItem(it.at, LogKind.SYMPTOMS, "病情记录", it.notes.ifBlank { "${it.attachments.size} 个附件" },
-            destination = Sheet.SymptomDetail(it.id)))
+            destination = Sheet.SymptomDetail(it.id), target = LogTarget(LogKind.SYMPTOMS, it.id)))
     }
     stockChanges.forEach {
         val medicine = byId.getValue(it.medicineId)
         add(LogItem(it.time, LogKind.STOCK, "${medicine.name} · ${it.reason}",
             "变动 ${it.delta.label()} ${medicine.unit} · 结余 ${it.balance.label()} ${medicine.unit}",
-            setOf(medicine.id), Sheet.MedicineDetail(medicine.id)))
+            setOf(medicine.id), Sheet.MedicineDetail(medicine.id), target = LogTarget(LogKind.STOCK, it.id)))
     }
-    managementChanges.forEach { add(LogItem(it.at, LogKind.ADMIN, it.action, it.detail)) }
+    managementChanges.forEach {
+        add(LogItem(it.at, LogKind.ADMIN, it.action, it.detail, target = LogTarget(LogKind.ADMIN, it.id)))
+    }
 }.sortedByDescending { it.at }
 
 internal fun List<LogItem>.filterLogs(
@@ -87,7 +92,12 @@ internal fun LogKindChips(kind: LogKind?, select: (LogKind?) -> Unit) {
 }
 
 @Composable
-internal fun LogEntries(items: List<LogItem>, isAdmin: Boolean, show: (Sheet) -> Unit) {
+internal fun LogEntries(
+    items: List<LogItem>,
+    isAdmin: Boolean,
+    show: (Sheet) -> Unit,
+    actions: @Composable (LogItem) -> Unit = {},
+) {
     var limit by rememberSaveable(items) { mutableIntStateOf(30) }
     if (items.isEmpty()) Panel { Body("暂无记录") }
     items.take(limit).forEach { item ->
@@ -98,6 +108,7 @@ internal fun LogEntries(items: List<LogItem>, isAdmin: Boolean, show: (Sheet) ->
             if (item.detail.isNotBlank()) Body(item.detail)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item.destination?.let { TextButton(onClick = { show(it) }) { Text("查看详情") } }
+                actions(item)
                 if (isAdmin && item.dose?.status == DoseStatus.TAKEN) {
                     TextButton(onClick = { show(Sheet.DoseForm(item.dose.task.medicineId, item.dose.task)) }) {
                         Text("更正服药")
@@ -118,6 +129,9 @@ internal fun LogManagementDialog(state: CareState, model: CareViewModel, close: 
     var kind by rememberSaveable { mutableStateOf<LogKind?>(null) }
     var medicineId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectingMedicine by rememberSaveable { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    var selected by remember(fromText, throughText, kind, medicineId) { mutableStateOf<Set<LogTarget>>(emptySet()) }
+    var pendingRemoval by remember { mutableStateOf<Set<LogTarget>?>(null) }
     var pendingExport by remember { mutableStateOf<List<LogItem>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     val from = parseLogDate(fromText)
@@ -169,7 +183,43 @@ internal fun LogManagementDialog(state: CareState, model: CareViewModel, close: 
                     exporter.launch("MedicineCare-Log-${LocalDate.now()}.csv")
                 }, enabled = visible.isNotEmpty() && pendingExport == null) { Text("导出当前筛选（CSV）") }
                 message?.let { Body(it) }
-                LogEntries(visible, isAdmin = true, show = show)
+                val targets = remember(visible) { visible.mapNotNullTo(linkedSetOf(), LogItem::target) }
+                val checked = selected intersect targets
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!picking) {
+                        OutlinedButton(onClick = { picking = true }, enabled = targets.isNotEmpty()) { Text("批量选择") }
+                    } else {
+                        TextButton(onClick = { picking = false; selected = emptySet() }) { Text("退出选择") }
+                        TextButton(onClick = { selected = targets }, enabled = checked.size < targets.size) {
+                            Text("全选当前筛选")
+                        }
+                        Button(onClick = { pendingRemoval = checked }, enabled = checked.isNotEmpty()) {
+                            Text("删除选中（${checked.size}）")
+                        }
+                    }
+                }
+                LogEntries(visible, isAdmin = true, show = show) { item ->
+                    item.target?.let { target ->
+                        if (picking) FilterChip(
+                            selected = target in checked,
+                            onClick = { selected = if (target in checked) checked - target else checked + target },
+                            label = { Text("选择此条") },
+                        ) else TextButton(onClick = { pendingRemoval = setOf(target) }) { Text("删除此条") }
+                    }
+                }
+            }
+        }
+    }
+    pendingRemoval?.let { targets ->
+        PermanentChangeDialog(model, "删除日志", logRemovalSummary(targets), close = { pendingRemoval = null },
+            completed = {
+                pendingRemoval = null
+                selected = emptySet()
+                picking = false
+                message = "已删除 ${targets.size} 条记录。"
+            }) { authorize ->
+            model.applyPermanentChange(authorize, "删除 ${targets.size} 条日志") {
+                it.removeLogRecords(targets, LocalDateTime.now())
             }
         }
     }

@@ -33,6 +33,22 @@ internal fun Attachment.localFile(context: Context, directory: File? = null): Fi
 private data class BackupRecords(val version: Int, val state: CareState)
 
 internal object CareBackup {
+    fun canIdentifyBackup(source: InputStream): Boolean {
+        val input = source.buffered()
+        input.mark(6)
+        val header = ByteArray(6)
+        java.io.DataInputStream(input).readFully(header)
+        if (header.contentEquals("MCARE\u0001".toByteArray(Charsets.US_ASCII)) ||
+            header.contentEquals("MCARE\u0002".toByteArray(Charsets.US_ASCII))) return true
+        input.reset()
+        return ZipInputStream(input).use { zip ->
+            if (zip.nextEntry?.name != RECORDS) return@use false
+            val bytes = ByteArrayOutputStream()
+            zip.copyLimited(bytes, MAX_RECORD_BYTES)
+            careJson.decodeFromString<BackupRecords>(bytes.toString(Charsets.UTF_8.name())).version in 1..2
+        }
+    }
+
     suspend fun export(context: Context, uri: Uri, state: CareState) = withContext(Dispatchers.IO) {
         requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { write(context, it, state) }
     }
@@ -155,7 +171,7 @@ private fun CareState.checkBackup() {
                 medicine.plan.dosesByTime.all { (time, dose) -> time in medicine.plan.times && dose.signum() > 0 }))
     })
     require(doses.all { (key, record) -> key == record.task.id && record.task.medicineId in medicineIds })
-    require(stockChanges.all { it.medicineId in medicineIds })
+    require(stockChanges.all { it.medicineId in medicineIds } && stockChanges.distinctBy { it.id }.size == stockChanges.size)
     require(pickups.all { pickup -> pickup.lines.all { it.medicineId in medicineIds && it.amount.signum() > 0 } })
     require(events.all { it.leadDays in 0..365 })
 }

@@ -109,6 +109,34 @@ class ArchiveRelayAndroidTest {
             assertEquals(3L, received.open(sourceId).info.revision)
             assertEquals(newState.doses, received.open(sourceId).state.doses)
             assertEquals(newState, store.load())
+
+            publishApp.configure(url, "", "修改后的档案", edit = true)
+            val renamed = publishApp.overview().publisher!!
+            assertEquals("修改后的档案", renamed.displayName)
+            try {
+                publishApp.configure("$url/missing", publish, "错误服务器", edit = true)
+                fail("An unavailable replacement server was accepted")
+            } catch (expected: RelayResponseError) {
+                assertEquals(404, expected.status)
+            }
+            assertEquals(renamed, publishApp.overview().publisher)
+
+            publishApp.disconnect()
+            assertNull(publishApp.overview().publisher)
+            assertEquals(renamed.shareId, publishApp.overview().disconnected.single().shareId)
+            assertEquals(ArchiveRefresh.CURRENT, readApp.refresh(sourceId))
+            publishApp.reconnect(renamed.address, renamed.shareId)
+            assertEquals(renamed.shareId, publishApp.overview().publisher?.shareId)
+            publishApp.endPublishing(renamed.address, renamed.shareId) {}
+            assertNull(publishApp.overview().publisher)
+            assertTrue(publishApp.overview().disconnected.isEmpty())
+            try {
+                readApp.refresh(sourceId)
+                fail("A reader could access an ended share")
+            } catch (expected: RelayResponseError) {
+                assertEquals(401, expected.status)
+            }
+            assertEquals(3L, received.open(sourceId).info.revision)
         } finally {
             store.update { original }
             sender.clean()

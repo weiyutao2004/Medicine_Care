@@ -136,3 +136,19 @@ class RelayTest(unittest.TestCase):
         self.assertEqual((200, {"archive": None}), self.request("GET", self.share + "/latest", new_reader))
         self.assertEqual(200, self.upload(2, data, epoch=2)[0])
         self.assertEqual((200, data), self.request("GET", self.share + "/archives/2", new_reader))
+
+    def test_owner_can_end_share_and_retry_without_leaving_downloads(self):
+        old_reader = self.reader()
+        unused_invite = self.invitation()
+        body = b"MCARE\x02:archive-to-delete"
+        self.assertEqual(200, self.upload(1, body)[0])
+        self.assertEqual(401, self.request("DELETE", self.share, old_reader)[0])
+        self.assertEqual(200, self.request("GET", self.share + "/latest", old_reader)[0])
+        for _ in range(2):
+            self.assertEqual((200, {}), self.request("DELETE", self.share, self.owner))
+        self.assertEqual(401, self.request("DELETE", self.share, secrets.token_urlsafe(32))[0])
+        self.assertEqual(401, self.request("GET", self.share + "/latest", old_reader)[0])
+        self.assertEqual(401, self.request("GET", self.share + "/archives/1", old_reader)[0])
+        self.assertEqual(401, self.upload(2, body)[0])
+        self.assertEqual(403, self.join(unused_invite)[0])
+        self.assertEqual([], list(Path(self.temp.name).glob("*.bin")))

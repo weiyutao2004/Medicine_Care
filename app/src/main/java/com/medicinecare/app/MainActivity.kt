@@ -179,6 +179,25 @@ internal class CareViewModel(private val application: Application) : AndroidView
             if (before == after) before else after.audited(action)
         }
 
+    suspend fun confirmPermanentAction(secret: String, action: suspend (authorize: () -> Unit) -> Unit) {
+        requireAdmin()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { access.verify(secret) }
+        requireAdmin()
+        action(::requireAdmin)
+    }
+
+    suspend fun applyPermanentChange(
+        authorize: () -> Unit,
+        action: String,
+        transform: (CareState) -> CareState,
+    ) {
+        store.update { before ->
+            authorize()
+            val after = transform(before)
+            if (before == after) before else after.audited(action)
+        }
+    }
+
     fun recordDose(task: DoseTask, amount: java.math.BigDecimal, actual: LocalDateTime, manual: Boolean,
                    edit: Boolean, completed: () -> Unit) {
         val time = LocalDateTime.now()
@@ -206,7 +225,7 @@ internal class CareViewModel(private val application: Application) : AndroidView
         if (editing) saveAdmin("更正就诊记录", { it.saveVisit(visit) }, done)
         else commit(done) { before ->
             val saved = if (before.visits.any { it.id == visit.id }) before else before.saveVisit(visit)
-            saved.completeEvent(eventId, EventKind.VISIT)
+            saved.completeEvent(eventId, EventKind.VISIT, visit.id)
         }
     }
 
@@ -214,7 +233,7 @@ internal class CareViewModel(private val application: Application) : AndroidView
         if (editing) saveAdmin("更正配药记录", { it.correctPickup(pickup, LocalDateTime.now()) }, done)
         else commit(done) { before ->
             require(pickup.lines.all { !before.medicine(it.medicineId).archived }) { "归档药品暂时无法登记入库。" }
-            before.receive(pickup, LocalDateTime.now()).completeEvent(eventId, EventKind.PICKUP)
+            before.receive(pickup, LocalDateTime.now()).completeEvent(eventId, EventKind.PICKUP, pickup.id)
         }
     }
 
@@ -239,9 +258,9 @@ internal class CareViewModel(private val application: Application) : AndroidView
         }
     }
 
-    private fun CareState.completeEvent(eventId: String?, kind: EventKind): CareState {
+    private fun CareState.completeEvent(eventId: String?, kind: EventKind, resultId: String): CareState {
         val event = events.firstOrNull { it.id == eventId && it.kind == kind && !it.finished } ?: return this
-        return saveEvent(event.copy(status = EventStatus.COMPLETED))
+        return saveEvent(event.copy(status = EventStatus.COMPLETED, resultId = resultId))
     }
 
     private fun commit(completed: () -> Unit = {}, transform: (CareState) -> CareState) = runOperation {
@@ -283,10 +302,9 @@ internal class CareViewModel(private val application: Application) : AndroidView
         completed()
     }
 
-    fun restoreBackup(uri: android.net.Uri, completed: () -> Unit) = runAdminOperation {
-        CareBackup.restore(application, uri, store, ::requireAdmin)
+    suspend fun restoreBackup(uri: android.net.Uri, authorize: () -> Unit) {
+        CareBackup.restore(application, uri, store, authorize)
         sheet = null
-        completed()
     }
 
     fun openReminder(intent: Intent) {
@@ -349,6 +367,7 @@ internal sealed interface Sheet {
     data class MedicineDetail(val id: String, val readOnly: Boolean = false) : Sheet
     data class HomeMedicinePhotos(val id: String) : Sheet
     data class DeleteMedicine(val id: String) : Sheet
+    data class PurgeMedicine(val id: String) : Sheet
     data class DoseForm(val medicineId: String, val task: DoseTask? = null) : Sheet
     data class Inventory(val medicineId: String) : Sheet
     data class VisitForm(val item: Visit? = null, val event: CareEvent? = null) : Sheet
@@ -481,14 +500,26 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
             } else Unit
             is Sheet.DeleteMedicine -> if (model.isAdmin) {
                 state.medicines.firstOrNull { it.id == open.id && !it.deleted }?.let { medicine ->
-                    CareDialog("删除药品", close, confirm = {
-                        model.saveAdmin("删除药品 · ${medicine.name}", { it.deleteMedicine(medicine.id) }) {
+                    PermanentChangeDialog(model, "删除药品",
+                        "将删除「${medicine.name}」并停用它的提醒。已有服药、配药和库存记录仍可在日志里查看。",
+                        close, completed = {
                             if (model.sheet == open) close()
                             notify("已删除${medicine.name}")
+                        }) { authorize ->
+                        model.applyPermanentChange(authorize, "删除药品 · ${medicine.name}") { it.deleteMedicine(medicine.id) }
+                    }
+                }
+            } else Unit
+            is Sheet.PurgeMedicine -> if (model.isAdmin) {
+                state.medicines.firstOrNull { it.id == open.id && it.deleted }?.let { medicine ->
+                    PermanentChangeDialog(model, "清理药品资料", "将永久删除「${medicine.name}」的剩余资料和附件。",
+                        close, completed = {
+                            if (model.sheet == open) close()
+                            notify("药品资料已清理")
+                        }) { authorize ->
+                        model.applyPermanentChange(authorize, "清理药品资料 · ${medicine.name}") {
+                            it.purgeDeletedMedicine(medicine.id)
                         }
-                    }, confirmLabel = "确认删除") {
-                        Title(medicine.name)
-                        Body("删除后会停止此药的后续提醒，并从药品管理和库存表移除。已有服药、配药和库存记录仍可在日志里查看。")
                     }
                 }
             } else Unit
@@ -545,7 +576,7 @@ private fun CarePages(model: CareViewModel, state: CareState, resumeCount: Int) 
                 SymptomRecordDetail(it, close, show, model)
             }
             is Sheet.EventForm -> if (model.isAdmin || open.item == null) {
-                EventEditor(open.kind, open.item, open.suggestedTitle, close, show) { event ->
+                EventEditor(open.kind, open.item, open.suggestedTitle, close, show, model) { event ->
                     model.saveCarePlan(event, editing = open.item != null) {
                         if (model.sheet == open) close()
                         if (open.item == null) notify("已添加${event.kind.label}计划")
@@ -719,11 +750,11 @@ private fun TodayPage(
                 when (record?.status) {
                     DoseStatus.TAKEN -> if (model.isAdmin) {
                         TextButton(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }) { Text("修改记录") }
-                        TextButton(onClick = { model.saveAdmin("撤销服药记录", { it.undo(task.id, LocalDateTime.now()) }) }) { Text("撤销") }
+                        PermanentRecordButton(model, LogTarget(LogKind.DOSES, task.id), "撤销", "撤销服药记录")
                     }
                     DoseStatus.SKIPPED -> if (model.isAdmin) {
                         TextButton(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }) { Text("补记服药") }
-                        TextButton(onClick = { model.saveAdmin("撤销跳过", { it.undo(task.id, LocalDateTime.now()) }) }) { Text("撤销跳过") }
+                        PermanentRecordButton(model, LogTarget(LogKind.DOSES, task.id), "撤销跳过", "撤销跳过")
                     }
                     else -> {
                         Button(onClick = { show(Sheet.DoseForm(task.medicineId, task)) }, Modifier.heightIn(min = 52.dp)) { Text("已服用") }

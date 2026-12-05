@@ -17,6 +17,7 @@ import java.io.File
 import java.io.IOException
 
 internal data class SharedPublisherView(
+    val shareId: String,
     val address: String,
     val displayName: String,
     val automatic: Boolean,
@@ -30,6 +31,7 @@ internal data class ArchiveSyncOverview(
     val publisher: SharedPublisherView?,
     val readers: List<SharedReaderView>,
     val localAutoBackupEnabled: Boolean,
+    val disconnected: List<SharedPublisherView>,
 )
 internal data class SharedInviteView(val qr: String, val expiresAt: Long)
 internal enum class ArchiveRefresh { NO_UPLOAD, CURRENT, UPDATED }
@@ -41,27 +43,75 @@ internal class ArchiveSyncRepository(private val context: Context) {
     suspend fun overview(): ArchiveSyncOverview = operation {
         val state = settings.read()
         ArchiveSyncOverview(
-            state.publisher?.let { SharedPublisherView(it.address, it.displayName, it.automatic,
-                it.pendingKey != null, it.lastUploadAt, it.lastIssue) },
+            state.publisher?.view(),
             state.readers.map { SharedReaderView(it.sourceId, it.displayName) },
             AutoBackup.config(context).enabled,
+            state.disconnectedPublishers.map { it.view() },
         )
     }
 
+    private fun PublisherSettings.view() = SharedPublisherView(
+        shareId, address, displayName, automatic, pendingKey != null, lastUploadAt, lastIssue,
+    )
+
     suspend fun test(address: String) = withContext(Dispatchers.IO) { ArchiveRelayApi(address).health() }
 
-    suspend fun configure(address: String, code: String, name: String) = operation {
+    suspend fun configure(address: String, code: String, name: String, edit: Boolean = false) = operation {
         val state = settings.read()
-        require(state.publisher == null) { "这台手机已配置发布档案。" }
+        val current = state.publisher
+        require((current != null) == edit) { "发布设置已变动，请重新打开后操作。" }
         val displayName = name.trim()
         require(displayName.length in 1..60 && displayName.none(Char::isISOControl)) { "请填写有效的档案名称。" }
         val api = ArchiveRelayApi(address)
+        if (current?.address == api.address) {
+            settings.write(state.copy(publisher = current.copy(displayName = displayName)))
+            return@operation
+        }
+        require(code.isNotBlank()) { "请填写新服务器的发布授权码。" }
         api.health()
         val relay = api.create(code.trim())
         archives.sourceId()
         settings.write(state.copy(publisher = PublisherSettings(
             api.address, relay.shareId, relay.ownerToken, relay.epoch, newArchiveKey(), displayName,
-        )))
+        ), disconnectedPublishers = state.disconnectedPublishers + listOfNotNull(current?.copy(automatic = false))))
+        if (current != null) cancelAutoUpload()
+    }
+
+    suspend fun disconnect() = operation {
+        val state = settings.read()
+        val publisher = requireNotNull(state.publisher) { "找不到当前发布连接。" }
+        settings.write(state.copy(publisher = null,
+            disconnectedPublishers = state.disconnectedPublishers + publisher.copy(automatic = false)))
+        cancelAutoUpload()
+    }
+
+    suspend fun reconnect(address: String, shareId: String) = operation {
+        val state = settings.read()
+        require(state.publisher == null) { "请先断开当前发布连接。" }
+        val saved = requireNotNull(state.disconnectedPublishers.firstOrNull { it.address == address && it.shareId == shareId }) {
+            "找不到这份发布配置。"
+        }
+        ArchiveRelayApi(saved.address).devices(saved.shareId, saved.ownerToken)
+        settings.write(state.copy(publisher = saved, disconnectedPublishers = state.disconnectedPublishers - saved))
+    }
+
+    suspend fun endPublishing(address: String, shareId: String, authorize: () -> Unit) = operation {
+        authorize()
+        val state = settings.read()
+        val active = state.publisher?.takeIf { it.address == address && it.shareId == shareId }
+        val target = requireNotNull(active ?: state.disconnectedPublishers.firstOrNull {
+            it.address == address && it.shareId == shareId
+        }) { "找不到这份发布配置。" }
+        ArchiveRelayApi(target.address).stopPublishing(target.shareId, target.ownerToken)
+        settings.write(state.copy(
+            publisher = if (active == null) state.publisher else null,
+            disconnectedPublishers = state.disconnectedPublishers - target,
+        ))
+        if (active != null) cancelAutoUpload()
+    }
+
+    private fun cancelAutoUpload() {
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork(AUTO_UPLOAD_WORK) }
     }
 
     suspend fun issueInvite(): SharedInviteView = operation {
@@ -100,7 +150,8 @@ internal class ArchiveSyncRepository(private val context: Context) {
         ArchiveRelayApi(publisher.address).revoke(publisher.shareId, publisher.ownerToken, deviceId)
     }
 
-    suspend fun rotate() = operation {
+    suspend fun rotate(authorize: () -> Unit = {}) = operation {
+        authorize()
         val state = settings.read()
         val publisher = requireNotNull(state.publisher)
         // Persist the pending key before contacting the server. If the response
@@ -169,9 +220,10 @@ internal class ArchiveSyncRepository(private val context: Context) {
         }
     }
 
-    suspend fun forget(sourceId: String) = operation {
+    suspend fun forget(sourceId: String, removeLocalCopy: Boolean = false) = operation {
         val state = settings.read()
         settings.write(state.copy(readers = state.readers.filterNot { it.sourceId == sourceId }))
+        if (removeLocalCopy) archives.remove(sourceId)
     }
 
     private fun ArchiveSyncSettings.activePublisher(): PublisherSettings {
@@ -186,12 +238,13 @@ internal class ArchiveSyncRepository(private val context: Context) {
 
     companion object {
         private val lock = Mutex()
+        private const val AUTO_UPLOAD_WORK = "archive-relay-upload"
 
         fun afterLocalBackup(context: Context) {
             if (ArchiveSyncSettingsStore(context).read().publisher?.automatic != true) return
             val request = OneTimeWorkRequestBuilder<ArchiveSyncUploadWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-            WorkManager.getInstance(context).enqueueUniqueWork("archive-relay-upload", ExistingWorkPolicy.REPLACE, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(AUTO_UPLOAD_WORK, ExistingWorkPolicy.REPLACE, request)
         }
     }
 }

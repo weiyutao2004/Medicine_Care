@@ -85,6 +85,7 @@ internal data class ReaderSettings(
 internal data class ArchiveSyncSettings(
     val publisher: PublisherSettings? = null,
     val readers: List<ReaderSettings> = emptyList(),
+    val disconnectedPublishers: List<PublisherSettings> = emptyList(),
 )
 
 // Android Keystore wraps all persistent share keys and credentials. The relay

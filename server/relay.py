@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 MAX_ARCHIVE = 260 * 1024 * 1024
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 ID = r"([0-9a-f]{32})"
+SHARE = re.compile(r"/v1/shares/" + ID)
 REVISION = r"([1-9][0-9]{0,18})"
 ROUTE = re.compile(r"/v1/shares/" + ID + r"/(invites|join|devices|latest|rotate|devices/" + ID +
                    r"|archives/" + REVISION + r")")
@@ -55,6 +56,9 @@ class Relay:
                 CREATE TABLE IF NOT EXISTS shares (
                     id TEXT PRIMARY KEY, owner TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 1,
                     revision INTEGER NOT NULL DEFAULT 0, filename TEXT, size INTEGER, digest TEXT
+                );
+                CREATE TABLE IF NOT EXISTS closed_shares (
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, filename TEXT
                 );
                 CREATE TABLE IF NOT EXISTS invites (
                     token TEXT PRIMARY KEY, share_id TEXT NOT NULL REFERENCES shares(id),
@@ -94,6 +98,8 @@ class Relay:
         with self.transaction(write=True) as db:
             while True:
                 share_id = secrets.token_hex(16)
+                if db.execute("SELECT 1 FROM closed_shares WHERE id=?", (share_id,)).fetchone():
+                    continue
                 if db.execute("INSERT OR IGNORE INTO shares (id,owner) VALUES (?,?)", (share_id, owner)).rowcount:
                     break
         return {"shareId": share_id, "ownerToken": raw, "epoch": 1}
@@ -159,6 +165,26 @@ class Relay:
         with self.transaction(write=True) as db:
             self.owned(db, share_id, owner)
             db.execute("DELETE FROM readers WHERE share_id=? AND id=?", (share_id, device_id))
+
+    def close_share(self, share_id, owner):
+        if not TOKEN.fullmatch(owner):
+            raise ApiError(401, "unauthorized")
+        # Keep the credential hash to authorize retries after a lost response.
+        with self.transaction(write=True) as db:
+            row = db.execute("SELECT * FROM closed_shares WHERE id=?", (share_id,)).fetchone()
+            if row is None:
+                row = self.owned(db, share_id, owner)
+                db.execute("INSERT INTO closed_shares VALUES (?,?,?)", (share_id, row["owner"], row["filename"]))
+                db.execute("DELETE FROM readers WHERE share_id=?", (share_id,))
+                db.execute("DELETE FROM invites WHERE share_id=?", (share_id,))
+                db.execute("DELETE FROM shares WHERE id=?", (share_id,))
+            elif not secrets.compare_digest(row["owner"], hash_token(owner)):
+                raise ApiError(401, "unauthorized")
+            filename = row["filename"]
+        if filename:
+            (self.directory / filename).unlink(missing_ok=True)
+            with self.transaction(write=True) as db:
+                db.execute("UPDATE closed_shares SET filename=NULL WHERE id=?", (share_id,))
 
     def rotate(self, share_id, owner, epoch):
         old = None
@@ -309,6 +335,10 @@ class Handler(BaseHTTPRequestHandler):
         token = self.bearer()
         if route.path == "/v1/shares" and self.command == "POST":
             return relay.create(token)
+        share_resource = SHARE.fullmatch(route.path)
+        if share_resource and self.command == "DELETE":
+            relay.close_share(share_resource[1], token)
+            return {}
         match = ROUTE.fullmatch(route.path)
         if not match:
             raise ApiError(404, "not_found")
